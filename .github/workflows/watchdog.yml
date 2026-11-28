@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: scanner-watchdog
-  cancel-in-progress: false
+  cancel-in-progress: true   # one chain: a newer check (chained or scheduled) replaces a waiting one
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,3 +47,10 @@ jobs:
           done
           sleep 20
           gh workflow run scan.yml --repo "${{ github.repository }}" --ref master -f mode=watch
+      - name: Next check in 15 minutes (GitHub's schedule is unreliable, so the watchdog chains itself)
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 840
+          gh workflow run watchdog.yml --repo "${{ github.repository }}" --ref master

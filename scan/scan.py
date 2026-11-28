@@ -1555,7 +1555,7 @@ def px_probe():
     print("login ok")
     now = datetime.now(timezone.utc)
     for sp in PX_LEAGUE:   # the live feed against the scanner's own saved games: matches and how many clear the bar
-        g_ = (fs_get(f"scan_state/fair_{sp}") or {}).get("games") or {}
+        g_ = fair_doc(sp).get("games") or {}
         g_ = {k: v for k, v in g_.items() if datetime.fromisoformat(v["start"]) > now}
         try:
             q_ = px_quotes(sp, g_)
@@ -3242,8 +3242,20 @@ def promo_board(sport):
 
 
 # ---------------- watch loop ----------------
-def load_fair(sport):
+def fair_doc(sport):
+    """scan_state/fair_<sport>, with games decoded (stored as one JSON string: Firestore indexes every field of a
+    map, and a full college football slate went over its index-entry limit)."""
     d = fs_get(f"scan_state/fair_{sport}") or {}
+    if d.get("games_json"):
+        try:
+            d["games"] = json.loads(d["games_json"])
+        except ValueError:
+            d["games"] = {}
+    return d
+
+
+def load_fair(sport):
+    d = fair_doc(sport)
     return d.get("games") or {}, d.get("pulled")
 
 
@@ -3260,7 +3272,8 @@ def _clean(v):
 
 def save_fair(sport, games, pulled, mids):
     """Saves a sport's fair lines. A failed save is logged, never fatal: the loop keeps its lines in memory."""
-    doc = _clean(dict(games=games, pulled=pulled, mids=mids))
+    doc = dict(games_json=json.dumps(_clean(games), default=str, separators=(",", ":")), pulled=pulled,
+               mids=json.dumps(_clean(mids), default=str))
     try:
         fs_set(f"scan_state/fair_{sport}", doc)
     except requests.HTTPError as e:
@@ -3272,7 +3285,7 @@ def save_fair(sport, games, pulled, mids):
             small = {k: g for k, g in games.items()
                      if now_ - timedelta(hours=3) < datetime.fromisoformat(g["start"]) < now_ + timedelta(hours=12)}
             try:
-                fs_set(f"scan_state/fair_{sport}", _clean(dict(games=small, pulled=pulled, mids=mids)))
+                fs_set(f"scan_state/fair_{sport}", dict(games_json=json.dumps(_clean(small), default=str), pulled=pulled))
                 log(f"[{sport}] saved the next-12-hours slice instead ({len(small)} of {len(games)} games)")
             except requests.HTTPError:
                 pass
@@ -4697,7 +4710,7 @@ def main():
             print(f"alert: {x['label']} @ {x['book']} kind={x['kind']} side={x['side']} line={x.get('line')} "
                   f"status={x.get('status')} gone_at={x.get('gone_at')} sup={x.get('superseded')} start={x['start']}")
         for sp in {x["sport"] for x in ps}:
-            games = (fs_get(f"scan_state/fair_{sp}") or {}).get("games") or {}
+            games = fair_doc(sp).get("games") or {}
             gids = {x["event_id"] for x in ps if x["sport"] == sp}
             gs = {k: v for k, v in games.items() if k in gids}
             print(f"[{sp}] saved games matched: {len(gs)} of {len(gids)}")
@@ -5029,7 +5042,7 @@ def main():
               ((fs_get("scan_state/credits") or {}).get("days") or {}))
         print("  morning report posted for:", (fs_get("scan_state/morning") or {}).get("day"))
         for sp in ("nba", "ncaab", "nhl", "nfl", "ncaaf"):   # how fresh each sport's fair line is
-            fz = fs_get(f"scan_state/fair_{sp}") or {}
+            fz = fair_doc(sp)
             if fz.get("pulled"):
                 age = (now - datetime.fromisoformat(fz["pulled"])).total_seconds() / 60
                 up = sum(1 for g in (fz.get("games") or {}).values() if datetime.fromisoformat(g["start"]) > now)
