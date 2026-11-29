@@ -164,7 +164,8 @@ def bet_size(usd):
     """1/8 Kelly in dollars, to the dollar ($1 minimum) -- no other rounding or limits."""
     return max(1, round(usd))
 HOURS_AHEAD = 24
-CREDIT_CAP = int(os.environ.get("SCAN_CREDIT_CAP", "16000"))   # of the plan's 20k (the old model pipelines are paused)
+CREDIT_CAP = int(os.environ.get("SCAN_CREDIT_CAP", "19000"))   # of the plan's 20k (owner, Nov 29: collect all the data we can before the reset; 1k kept for the other models)
+PLAN_RESET_DAY = 2   # the Odds API plan renews on the 2nd
 CYCLE_S = 60               # moneylines every minute (free) ...
 FULL_EVERY = 3             # ... spreads and totals every 3rd cycle
 STALE_FAIR_MIN = 10        # an exchange play against a fair line older than this is confirmed by a pull first
@@ -643,7 +644,7 @@ def play_id(p, event_id):
 # ---------------- credits ----------------
 def credits_state(now):
     st = fs_get("scan_state/credits") or {}
-    month = now.strftime("%Y-%m")
+    month = (now - timedelta(days=PLAN_RESET_DAY - 1)).strftime("%Y-%m")   # billing month: the 2nd to the 1st
     if st.get("month") != month:
         st = dict(month=month, used=0, days={})
     return st
@@ -653,8 +654,9 @@ def can_spend(st, now, cost=3):
     """Monthly hard cap, and today's share of what's left (so one busy day can't eat the month)."""
     if st["used"] + cost > CREDIT_CAP:
         return False
-    nxt = (now.replace(day=28) + timedelta(days=4)).replace(day=1)
-    days_left = max((nxt - now).days, 1)
+    b = now - timedelta(days=PLAN_RESET_DAY - 1)
+    nxt = (b.replace(day=28) + timedelta(days=4)).replace(day=1) + timedelta(days=PLAN_RESET_DAY - 1)
+    days_left = max((nxt - now).days + 1, 1)   # today counts
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     spent_today = st["days"].get(today, 0)
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
@@ -784,15 +786,15 @@ def odds_keys(sport, key):
 # ---------------- alternate lines (per game, Pinnacle's own alternates as the fair price) ----------------
 ALT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls"}
 TT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab"}   # team totals (paper test): logged and graded, never posted
-ALT_REFRESH_BY = {"ncaab": 90}                         # college basketball: many games -- every 90 min, 3 h out
-ALT_WINDOW_BY = {"ncaab": 3}
+ALT_REFRESH_BY = {"ncaab": 90}                         # college basketball: many games -- every 90 min
+ALT_WINDOW_BY = {}
 # soccer extras (per game, near kickoff): spreads + alternate spreads / totals + draw no bet, half-goal lines (no
 # pushes) and DNB only. Pinnacle prices all of them; Kalshi / Polymarket join the books (they list goal spreads).
 SOCCER_ALT_BOOKS = ["pinnacle", "novig", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag", "williamhill_us",
                     "kalshi", "polymarket"]
 SOCCER_ALT_WINDOW_H, SOCCER_ALT_REFRESH_MIN = 3, 60
 ALT_WINDOW_H = 6           # only games starting within this many hours (when alerts post)
-ALT_REFRESH_MIN = 120
+ALT_REFRESH_MIN = 60       # paper test (owner, Nov 29): more snapshots per game
 ALT_Q, ALT_Q_AT = {}, {}   # sport -> {(gid, kind, side, line, book): odds} from alternate pulls (kept apart from BOOK_Q)
 
 
