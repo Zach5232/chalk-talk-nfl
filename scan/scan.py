@@ -4614,7 +4614,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -4853,6 +4853,38 @@ def main():
         return
     if a.mode == "watchdog":   # is the scanner alive? exit 3 = down during active hours (the workflow restarts it)
         sys.exit(watchdog())
+    if a.mode == "calib":   # results check: predicted win chance vs actual wins (counts and percentages only)
+        now = datetime.now(timezone.utc)
+        ps = [x for x in fs_recent("scan_plays", "start", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
+              if x.get("result") in ("win", "loss") and x.get("p_fair") and not x.get("superseded")
+              and x.get("kind") in ("h2h", "spread", "total")]
+        def row(name, xs):
+            if len(xs) < 15:
+                return
+            n = len(xs); w = sum(x["result"] == "win" for x in xs); ew = sum(x["p_fair"] for x in xs)
+            sd = sum(x["p_fair"] * (1 - x["p_fair"]) for x in xs) ** 0.5
+            roi = sum((payout(x.get("taken_odds") or x["odds"], _book_held(x), x["sport"]) if x["result"] == "win" else -1.0)
+                      for x in xs) / n
+            imp = sum(1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x in xs)
+            print(f"  {name:26s} {n:5d}  won {w:5d}  fair said {ew:7.1f}  price said {imp:7.1f}  "
+                  f"diff {w - ew:+6.1f} ({(w - ew) / sd if sd else 0:+.1f} sd)  ROI/bet {roi:+.1%}")
+        print("calibration: bets / won / fair-line expected wins / price-implied wins / won-minus-fair (in SDs) / ROI per $1")
+        for lab, f in (("ALL logged plays", lambda x: True), ("posted alerts", lambda x: x.get("alerted")),
+                       ("YOUR bets", lambda x: x.get("taken"))):
+            row(lab, [x for x in ps if f(x)])
+        mine = [x for x in ps if x.get("taken")]
+        for lab, lo, hi in (("  main line", -1, 0.25), ("  alt 0.5-1 pt", 0.25, 1.25), ("  alt 1.5-3 pts", 1.25, 3.25),
+                            ("  alt 3+ pts", 3.25, 99)):
+            row("yours" + lab, [x for x in mine if lo <= (x.get("off_main") or 0) < hi])
+            row("all" + lab, [x for x in ps if lo <= (x.get("off_main") or 0) < hi])
+        for sp in SPORTS:
+            row(f"yours {sp}", [x for x in mine if x["sport"] == sp])
+            row(f"all {sp}", [x for x in ps if x["sport"] == sp])
+        for k in ("h2h", "spread", "total"):
+            row(f"yours {k}", [x for x in mine if x["kind"] == k])
+        for bk in sorted({_book_held(x) for x in mine}):
+            row(f"yours @ {bk}", [x for x in mine if _book_held(x) == bk])
+        return
     if a.mode == "teamprobe":   # one game per sport: which books our feed has for team totals (counts only)
         key = os.environ.get("ODDS_API_KEY")
         for sp in ("ncaab", "nba", "nhl", "nfl", "ncaaf"):
