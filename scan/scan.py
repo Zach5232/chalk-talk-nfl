@@ -4614,7 +4614,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -4853,6 +4853,64 @@ def main():
         return
     if a.mode == "watchdog":   # is the scanner alive? exit 3 = down during active hours (the workflow restarts it)
         sys.exit(watchdog())
+    if a.mode == "deepdive":   # your bets in a date range (ET), sliced every way: counts, ROI %, CLV %, wins vs implied
+        d0, d1 = (os.environ.get("SCAN_SPORTS") or "2026-11-26:2026-11-28").split(":")
+        now = datetime.now(timezone.utc)
+        ps = [x for x in fs_recent("scan_plays", "start", (datetime.fromisoformat(d0).replace(tzinfo=ET) - timedelta(days=1)).isoformat())
+              if x.get("taken") and x.get("kind") in ("h2h", "spread", "total") and not x.get("superseded")
+              and d0 <= datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%Y-%m-%d") <= d1]
+        gr = [x for x in ps if x.get("result") in ("win", "loss", "push")]
+        print(f"deepdive {d0}..{d1}: {len(ps)} bets logged, {len(gr)} graded")
+        def pay_t(x):
+            return payout(x.get("taken_odds") or x["odds"], _book_held(x), x["sport"])
+        def row(name, xs):
+            xs = [x for x in xs if x.get("result") in ("win", "loss", "push")]
+            if len(xs) < 5:
+                return
+            st = sum(x.get("stake_taken") or 0 for x in xs) or 1
+            pl = sum((x.get("stake_taken") or 0) * (pay_t(x) if x["result"] == "win" else -1.0 if x["result"] == "loss" else 0) for x in xs)
+            w = sum(x["result"] == "win" for x in xs); l_ = sum(x["result"] == "loss" for x in xs)
+            imp = sum(1 / (1 + pay_t(x)) for x in xs if x["result"] != "push")
+            fair = sum(x.get("p_fair") or 0 for x in xs if x["result"] != "push")
+            cl = [x for x in xs if x.get("p_close_pin") is not None]
+            clv = (sum((x.get("stake_taken") or 0) * (x["p_close_pin"] * (1 + pay_t(x)) - 1) for x in cl) /
+                   (sum(x.get("stake_taken") or 0 for x in cl) or 1)) if cl else float("nan")
+            evb = sum((x.get("stake_taken") or 0) * ((x.get("p_fair") or 0) * (1 + pay_t(x)) - 1) for x in xs) / st
+            print(f"  {name:30s} n{len(xs):4d} {w:3d}-{l_:<3d} ROI {pl / st:+6.1%} | won {w:3d} vs price {imp:6.1f} vs fair {fair:6.1f}"
+                  f" | EV-at-bet {evb:+5.1%} CLV(pin) {clv:+5.1%}")
+        row("ALL", ps)
+        for d in sorted({datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%Y-%m-%d") for x in ps}):
+            row(f"day {d}", [x for x in ps if datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%Y-%m-%d") == d])
+        for sp in sorted({x["sport"] for x in ps}):
+            row(f"sport {sp}", [x for x in ps if x["sport"] == sp])
+        for k in ("h2h", "spread", "total"):
+            row(f"market {k}", [x for x in ps if x["kind"] == k])
+            for sd in ("a", "b"):
+                lab = {"h2h": ("home ML", "away ML"), "spread": ("home spread", "away spread"), "total": ("over", "under")}[k][sd == "b"]
+                row(f"  {lab}", [x for x in ps if x["kind"] == k and x["side"] == sd])
+        for bk in sorted({_book_held(x) for x in ps}):
+            row(f"book {bk}", [x for x in ps if _book_held(x) == bk])
+        for lab, lo, hi in (("main line", -1, 0.25), ("alt 0.5-1", 0.25, 1.25), ("alt 1.5-3", 1.25, 3.25), ("alt 3+", 3.25, 99)):
+            row(lab, [x for x in ps if lo <= (x.get("off_main") or 0) < hi])
+        for lab, lo, hi in (("EV 2-3%", 0, 0.03), ("EV 3-5%", 0.03, 0.05), ("EV 5-8%", 0.05, 0.08), ("EV 8%+", 0.08, 9)):
+            row(lab, [x for x in ps if lo <= (x.get("ev") or 0) < hi])
+        for lab, lo, hi in (("fav < -150", -99999, -150), ("-150..+110", -150, 111), ("+110..+200", 111, 201), ("dog +200+", 201, 99999)):
+            row(lab, [x for x in ps if lo <= int(x.get("taken_odds") or x["odds"]) < hi])
+        def hrs(x):
+            t = x.get("tapped_at") or x.get("alerted_at")
+            try:
+                return (datetime.fromisoformat(x["start"]) - datetime.fromisoformat(t)).total_seconds() / 3600
+            except (TypeError, ValueError):
+                return None
+        for lab, lo, hi in (("bet <1h before", 0, 1), ("bet 1-3h", 1, 3), ("bet 3-6h", 3, 6), ("bet 6h+", 6, 99)):
+            row(lab, [x for x in ps if hrs(x) is not None and lo <= hrs(x) < hi])
+        row("paired (middle/lock/other side)", [x for x in ps if x.get("rel")])
+        row("single bets", [x for x in ps if not x.get("rel")])
+        row("CLV positive", [x for x in ps if x.get("p_close_pin") is not None and x["p_close_pin"] * (1 + pay_t(x)) > 1])
+        row("CLV negative", [x for x in ps if x.get("p_close_pin") is not None and x["p_close_pin"] * (1 + pay_t(x)) <= 1])
+        row("price worse than alert", [x for x in ps if x.get("taken_odds") and payout(x["taken_odds"], "x", x["sport"]) < payout(x["odds"], "x", x["sport"]) - 1e-9])
+        row("price = alert or better", [x for x in ps if not x.get("taken_odds") or payout(x["taken_odds"], "x", x["sport"]) >= payout(x["odds"], "x", x["sport"]) - 1e-9])
+        return
     if a.mode == "variants":   # every fair-line version vs actual results (counts / percentages only)
         now = datetime.now(timezone.utc)
         ps = [x for x in fs_recent("scan_plays", "start", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
