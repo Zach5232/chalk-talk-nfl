@@ -47,16 +47,16 @@ UA = {"User-Agent": "value-scan", "Accept": "application/json"}
 SPORTS = {
     "nfl":   dict(odds="americanfootball_nfl", novig="NFL", poly=["nfl"], label="NFL",
                   kalshi=dict(h2h="KXNFLGAME", spread="KXNFLSPREAD", total="KXNFLTOTAL"),
-                  sd=dict(spread=13.5, total=13.5), max_move=0.0),
+                  sd=dict(spread=13.5, total=13.5, tt_home=9.5, tt_away=9.5), max_move=0.0),
     "nba":   dict(odds="basketball_nba", novig="NBA", poly=["nba"], label="NBA",
                   kalshi=dict(h2h="KXNBAGAME", spread="KXNBASPREAD", total="KXNBATOTAL"),
-                  sd=dict(spread=12.0, total=17.0), max_move=2.5),
+                  sd=dict(spread=12.0, total=17.0, tt_home=10.4, tt_away=10.4), max_move=2.5),
     "ncaab": dict(odds="basketball_ncaab", novig="NCAAB", poly=["cbb", "ncaab"], label="CBB",
                   kalshi=dict(h2h="KXNCAAMBGAME", spread="KXNCAAMBSPREAD", total="KXNCAAMBTOTAL"),
-                  sd=dict(spread=11.0, total=16.0), max_move=2.5),
+                  sd=dict(spread=11.0, total=16.0, tt_home=9.7, tt_away=9.7), max_move=2.5),
     "ncaaf": dict(odds="americanfootball_ncaaf", novig="NCAAF", poly=["cfb"], label="CFB",
                   kalshi=dict(h2h="KXNCAAFGAME", spread="KXNCAAFSPREAD", total="KXNCAAFTOTAL"),
-                  sd=dict(spread=15.0, total=15.0), max_move=0.0),   # key numbers: exact lines only, like the NFL
+                  sd=dict(spread=15.0, total=15.0, tt_home=10.6, tt_away=10.6), max_move=0.0),   # key numbers: exact lines only, like the NFL
     # soccer: 3-way moneyline (home / away / draw, 90 min + stoppage) and half-goal totals. alerts=False: priced
     # and graded but not posted, until its record says it's worth betting.
     "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, espn="soccer/eng.1",
@@ -86,7 +86,7 @@ SPORTS = {
                     kalshi=dict(h2h="KXWTAMATCH"), sd={}, max_move=0.0, markets="h2h"),
     "nhl":   dict(odds="icehockey_nhl", novig="NHL", poly=["nhl"], label="NHL",
                   kalshi=dict(h2h="KXNHLGAME", spread="KXNHLSPREAD", total="KXNHLTOTAL"),
-                  sd=dict(spread=2.3, total=2.3), max_move=0.0, markets="h2h,totals"),
+                  sd=dict(spread=2.3, total=2.3, tt_home=1.3, tt_away=1.3), max_move=0.0, markets="h2h,totals"),
 }
 SHARP = "pinnacle"
 # 10 named books = 1 region of credits per market (fewer books cost the same). Two jobs:
@@ -239,6 +239,13 @@ def mover(sport, kind, line, q):
     return lambda new: 1 - N.cdf((new - mu) / sd)
 
 
+TT_MAX_MOVE = {"nba": 2.0, "ncaab": 2.0, "nfl": 1.5, "ncaaf": 1.5, "nhl": 0.0}   # team totals: Pinnacle has one number
+
+
+def max_move(sport, kind):
+    return TT_MAX_MOVE.get(sport, 0.0) if kind.startswith("tt_") else SPORTS[sport]["max_move"]
+
+
 def sides_of(row):
     return ("a", "b", "d") if "d" in row else ("a", "b")
 
@@ -335,7 +342,7 @@ def fair_side(sport, kind, views, line, side, without=None, only=None, mm=None):
 def fair_at(sport, kind, views, line, without=None, only=None, mm=None):
     """Consensus P(side A) at `line` from saved views, or None if too few books. `mm` widens how far a book's line
     may be moved to this number (estimates only)."""
-    mm = SPORTS[sport]["max_move"] if mm is None else mm
+    mm = max_move(sport, kind) if mm is None else mm
     best = {}   # each book once: its view at (or nearest to) the line being priced
     for bk, w, l0, q in views:
         if bk == without or (only is not None and bk != only):
@@ -365,7 +372,7 @@ def _fair_w(sport, kind, views, line, side, without, weight):
         return sum(w * q for w, q in use) / sum(w for w, _ in use)
     if side == "d":
         return None
-    mm = SPORTS[sport]["max_move"]
+    mm = max_move(sport, kind)
     best = {}
     for bk, w, l0, q in views:
         if bk == without:
@@ -509,6 +516,8 @@ def label(g, kind, side, line):
         return "Draw (90 min)"
     if kind == "h2h":
         return f"{g['home'] if side == 'a' else g['away']} ML" + (" (90 min)" if g.get("three_way") else "")
+    if kind in ("tt_home", "tt_away"):
+        return f"{g['home'] if kind == 'tt_home' else g['away']} team total {'Over' if side == 'a' else 'Under'} {line:g}"
     if kind == "spread":
         if g.get("three_way") and line == 0:
             return f"{g['home'] if side == 'a' else g['away']} (draw no bet)"
@@ -773,7 +782,10 @@ def odds_keys(sport, key):
 
 
 # ---------------- alternate lines (per game, Pinnacle's own alternates as the fair price) ----------------
-ALT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "epl", "ucl", "mls"}
+ALT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls"}
+TT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab"}   # team totals (paper test): logged and graded, never posted
+ALT_REFRESH_BY = {"ncaab": 90}                         # college basketball: many games -- every 90 min, 3 h out
+ALT_WINDOW_BY = {"ncaab": 3}
 # soccer extras (per game, near kickoff): spreads + alternate spreads / totals + draw no bet, half-goal lines (no
 # pushes) and DNB only. Pinnacle prices all of them; Kalshi / Polymarket join the books (they list goal spreads).
 SOCCER_ALT_BOOKS = ["pinnacle", "novig", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag", "williamhill_us",
@@ -787,9 +799,20 @@ ALT_Q, ALT_Q_AT = {}, {}   # sport -> {(gid, kind, side, line, book): odds} from
 def alt_rows(event, three_way=False):
     """{'spread': [...], 'total': [...]} rows from alternate_spreads / alternate_totals (each line a row)."""
     home, away = event["home_team"], event["away_team"]
-    out = {"spread": [], "total": []}
+    out = {"spread": [], "total": [], "tt_home": [], "tt_away": []}
     for bm in event.get("bookmakers", []):
         for mk in bm.get("markets", []):
+            if mk["key"] in ("team_totals", "alternate_team_totals"):   # Over/Under with the team in 'description'
+                for kk, team in (("tt_home", home), ("tt_away", away)):
+                    ov = {o["point"]: o["price"] for o in mk["outcomes"] if o.get("name") == "Over"
+                          and o.get("description") == team and o.get("point") is not None}
+                    un = {o["point"]: o["price"] for o in mk["outcomes"] if o.get("name") == "Under"
+                          and o.get("description") == team and o.get("point") is not None}
+                    have = {r_["line"] for r_ in out[kk] if r_["book"] == bm["key"]}
+                    for L, pr in ov.items():
+                        if L in un and L not in have:
+                            out[kk].append(dict(book=bm["key"], line=L, a=pr, b=un[L]))
+                continue
             if mk["key"] == "draw_no_bet" and three_way:   # soccer: a draw refunds = handicap 0
                 o = {x["name"]: x["price"] for x in mk["outcomes"]}
                 if home in o and away in o:
@@ -846,16 +869,17 @@ def pull_alts(sport, S, now, st):
         if forced:   # an exchange price on this game looked like value: re-price it now (at most every 10 min)
             if last and (now - datetime.fromisoformat(last)).total_seconds() < STALE_FAIR_MIN * 60:
                 continue
-        elif not (now < st_ < now + timedelta(hours=SOCCER_ALT_WINDOW_H if soc else ALT_WINDOW_H)):
+        elif not (now < st_ < now + timedelta(hours=SOCCER_ALT_WINDOW_H if soc else ALT_WINDOW_BY.get(sport, ALT_WINDOW_H))):
             continue
-        elif last and (now - datetime.fromisoformat(last)).total_seconds() < (SOCCER_ALT_REFRESH_MIN if soc else ALT_REFRESH_MIN) * 60:
+        elif last and (now - datetime.fromisoformat(last)).total_seconds() < (SOCCER_ALT_REFRESH_MIN if soc else ALT_REFRESH_BY.get(sport, ALT_REFRESH_MIN)) * 60:
             continue
         S.get("alt_force", set()).discard(gid)
-        if not can_spend(st, now, 4 if soc else 2):
+        if not can_spend(st, now, 4):
             break
         r = requests.get(f"{ODDS}/{g.get('okey') or okey}/events/{gid}/odds", timeout=30, params=dict(
             apiKey=key, bookmakers=",".join(SOCCER_ALT_BOOKS if soc else BOOKS), oddsFormat="american",
-            markets="spreads,alternate_spreads,alternate_totals,draw_no_bet" if soc else "alternate_spreads,alternate_totals"))
+            markets="spreads,alternate_spreads,alternate_totals,draw_no_bet" if soc else
+            "alternate_spreads,alternate_totals" + (",team_totals,alternate_team_totals" if sport in TT_SPORTS else "")))
         S["alt_at"][gid] = now.isoformat()
         note_used(r)
         if r.status_code != 200:
@@ -880,6 +904,8 @@ def pull_alts(sport, S, now, st):
                 for side in ("a", "b"):
                     aq[(gid, kind, side, row["line"], row["book"])] = int(row[side])
                     p = evaluate(sport, g, kind, side, row["line"], row["book"], row[side], now, allow_test=True)
+                    if p and kind.startswith("tt_"):
+                        p["test"] = p["tt"] = True   # team totals: paper test only, never posted
                     if p:
                         plays.append((gid, g, p, None))
     if n:
@@ -4194,7 +4220,9 @@ def grade_result(p, hs, as_):
     if p["kind"] == "h2h" and (p["side"] == "d" or SPORTS[p["sport"]].get("three_way")):
         m = hs - as_     # soccer: 90 minutes + stoppage; a draw loses both team bets
         return "win" if (m == 0) == (p["side"] == "d") and (p["side"] == "d" or (m > 0) == (p["side"] == "a")) else "loss"
-    if p["kind"] == "h2h":
+    if p["kind"] in ("tt_home", "tt_away"):
+        m = (hs if p["kind"] == "tt_home" else as_) - p["line"]
+    elif p["kind"] == "h2h":
         m = hs - as_
     elif p["kind"] == "spread":
         m = hs - as_ + p["line"]
