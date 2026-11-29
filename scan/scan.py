@@ -5022,6 +5022,16 @@ def main():
             t = x.get("alerted_at") or x.get("found")
             return (datetime.fromisoformat(x["start"]) - datetime.fromisoformat(t)).total_seconds() / 3600 if t else 99
         row("ALL", ps)
+        for d_ in sorted({datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%m-%d") for x in ps}):
+            al = [x for x in ps if x.get("alerted") and x["result"] in ("win", "loss")
+                  and datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%m-%d") == d_]
+            if al:   # what the alerts would have done at the stake each one showed (ratio only -- public log)
+                risk = sum(x.get("stake_usd") or 0 for x in al)
+                pl = sum((x.get("stake_usd") or 0) * (payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1) for x in al)
+                nfl = [x for x in al if x["sport"] == "nfl"]
+                print(f"  alerts {d_}: {sum(x['result'] == 'win' for x in al)}-{sum(x['result'] == 'loss' for x in al)}, "
+                      f"ROI at shown stakes {pl / risk if risk else 0:+.1%}"
+                      + (f" | NFL {sum(x['result'] == 'win' for x in nfl)}-{sum(x['result'] == 'loss' for x in nfl)}" if nfl else ""))
         row("cleared the bar (not test)", [x for x in ps if not x.get("test")])
         row("1%-to-bar test plays", [x for x in ps if x.get("test") and not x.get("overcap") and not x.get("tt")])
         row("over the EV cap", [x for x in ps if x.get("overcap")])
