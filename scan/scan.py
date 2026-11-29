@@ -4658,7 +4658,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -4981,6 +4981,60 @@ def main():
                 roi = sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in pk) / len(pk)
                 extra = f" | {len(pk):5d}  {w:5d}  {imp:7.1f}  {roi:+.1%}"
             print(f"  {v:9s} {len(ys):5d}  {br:.4f}  {ll:.4f}{extra}")
+        return
+    if a.mode == "paperreport":   # the paper test: every logged play, sliced -- wins vs price-implied (counts / % only)
+        now = datetime.now(timezone.utc)
+        since = os.environ.get("SCAN_SINCE") or (now - timedelta(days=int(os.environ.get("SCAN_DAYS") or os.environ.get("SCAN_SPORTS") or 3))).isoformat()
+        ps = [x for x in fs_recent("scan_plays", "start", since)
+              if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")
+              and x.get("kind") != "future"]
+        print(f"paper report: {len(ps)} graded plays starting since {since[:16]}")
+        print("  slice                         bets   won  price-said  fair-said   won-vs-price   ROI/bet   avg CLV  CLV+%")
+
+        def row(name, xs, mn=10):
+            xs = [x for x in xs if x["result"] != "push"]
+            if len(xs) < mn:
+                return
+            n = len(xs); w = sum(x["result"] == "win" for x in xs)
+            imp = [1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x in xs]
+            sd = sum(q * (1 - q) for q in imp) ** 0.5
+            ew = sum(x["p_fair"] for x in xs)
+            roi = sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in xs) / n
+            cl = [x["clv"] for x in xs if x.get("clv") is not None]
+            cs = f"{sum(cl) / len(cl):+7.1%}  {sum(c > 0 for c in cl) / len(cl):4.0%}" if cl else "      -     -"
+            print(f"  {name:28s} {n:5d} {w:5d}  {sum(imp):9.1f}  {ew:9.1f}   {w - sum(imp):+6.1f} ({(w - sum(imp)) / sd if sd else 0:+.1f}sd)"
+                  f"  {roi:+7.1%}  {cs}")
+        def hrs(x):
+            t = x.get("alerted_at") or x.get("found")
+            return (datetime.fromisoformat(x["start"]) - datetime.fromisoformat(t)).total_seconds() / 3600 if t else 99
+        row("ALL", ps)
+        row("cleared the bar (not test)", [x for x in ps if not x.get("test")])
+        row("1%-to-bar test plays", [x for x in ps if x.get("test") and not x.get("overcap") and not x.get("tt")])
+        row("over the EV cap", [x for x in ps if x.get("overcap")])
+        row("team totals (all)", [x for x in ps if x.get("tt")])
+        for k in ("h2h", "spread", "total", "tt_home", "tt_away"):
+            row(f"market {k}", [x for x in ps if x["kind"] == k])
+        for k, sd_ in (("total", "a"), ("total", "b"), ("tt_home", "a"), ("tt_away", "a"), ("tt_home", "b"), ("tt_away", "b")):
+            row(f"  {k} {'over' if sd_ == 'a' else 'under'}", [x for x in ps if x["kind"] == k and x["side"] == sd_])
+        for sp in SPORTS:
+            row(f"sport {sp}", [x for x in ps if x["sport"] == sp])
+            row(f"  {sp} team totals", [x for x in ps if x["sport"] == sp and x.get("tt")])
+        for bk in sorted({x["book"] for x in ps}):
+            row(f"book {bk}", [x for x in ps if x["book"] == bk])
+        for lab, lo, hi in (("main line", -1, 0.25), ("alt 0.5-1", 0.25, 1.25), ("alt 1.5-3", 1.25, 3.25), ("alt 3+", 3.25, 99)):
+            row(f"line {lab}", [x for x in ps if lo <= (x.get("off_main") or 0) < hi])
+        for lab, lo, hi in (("EV 1-2%", 0, .02), ("EV 2-3%", .02, .03), ("EV 3-5%", .03, .05), ("EV 5-8%", .05, .08), ("EV 8%+", .08, 9)):
+            row(lab, [x for x in ps if lo <= x["ev"] < hi])
+        for lab, lo, hi in (("found <1h out", 0, 1), ("found 1-3h out", 1, 3), ("found 3-6h out", 3, 6), ("found 6h+ out", 6, 999)):
+            row(lab, [x for x in ps if lo <= hrs(x) < hi])
+        row("Pinnacle EV >= 2%", [x for x in ps if (x.get("ev_pin") or 0) >= 0.02])
+        row("Pinnacle EV < consensus EV", [x for x in ps if (x.get("ev_pin") or 0) < x["ev"]])
+        row("Pinnacle EV >= consensus EV", [x for x in ps if (x.get("ev_pin") or 0) >= x["ev"]])
+        row("CLV positive", [x for x in ps if (x.get("clv") or 0) > 0])
+        row("CLV negative", [x for x in ps if x.get("clv") is not None and x["clv"] <= 0])
+        row("price -150 or shorter", [x for x in ps if x["odds"] <= -150])
+        row("price -149 to +149", [x for x in ps if -150 < x["odds"] < 150])
+        row("price +150 or longer", [x for x in ps if x["odds"] >= 150])
         return
     if a.mode == "calib":   # results check: predicted win chance vs actual wins (counts and percentages only)
         now = datetime.now(timezone.utc)
