@@ -4335,7 +4335,7 @@ def grade():
     now = datetime.now(timezone.utc)
     plays = [p for p in fs_recent("scan_plays", "start", (now - timedelta(days=3)).isoformat()) if not p.get("result")
              and p.get("kind") != "future"
-             and datetime.fromisoformat(p["start"]) < now - timedelta(hours=4)]
+             and datetime.fromisoformat(p["start"]) < now - timedelta(hours=float(os.environ.get("SCAN_GRADE_AFTER_H") or 4))]
     cache, done = {}, 0
     for p in plays:
         day = datetime.fromisoformat(p["start"]).astimezone(ET).strftime("%Y-%m-%d")
@@ -4669,7 +4669,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -4993,6 +4993,10 @@ def main():
                 extra = f" | {len(pk):5d}  {w:5d}  {imp:7.1f}  {roi:+.1%}"
             print(f"  {v:9s} {len(ys):5d}  {br:.4f}  {ll:.4f}{extra}")
         return
+    if a.mode == "gradenow":   # grade finished games now (2 h after start, finals only), then the paper report
+        os.environ["SCAN_GRADE_AFTER_H"] = "2"
+        grade()
+        a.mode = "paperreport"
     if a.mode == "paperreport":   # the paper test: every logged play, sliced -- wins vs price-implied (counts / % only)
         now = datetime.now(timezone.utc)
         since = os.environ.get("SCAN_SINCE") or (now - timedelta(days=int(os.environ.get("SCAN_DAYS") or os.environ.get("SCAN_SPORTS") or 3))).isoformat()
