@@ -35,6 +35,8 @@ ET = ZoneInfo("America/New_York")
 N = NormalDist()
 DRY = os.environ.get("SCAN_DRY", "").lower() in ("1", "true", "yes")
 POST = os.environ.get("SCAN_POST", "1").lower() in ("1", "true", "yes")
+# paper mode (owner, Nov 28): Discord completely silent -- every play still found, logged and graded on results
+PAPER = os.environ.get("SCAN_PAPER", "").lower() in ("1", "true", "yes")
 PROJECT = "stock-model-42fb2"
 ODDS = "https://api.the-odds-api.com/v4/sports"
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
@@ -143,7 +145,7 @@ BAR_STRICT = 0.04          # Kalshi / Polymarket, and plays found more than EARL
 STRICT_BOOKS = {"kalshi", "polymarket"}
 EARLY_H = 6
 LONGSHOT_P = 0.20          # sides the market gives under 20% also need the stricter bar
-TEST_SPORTS = {"nfl", "ncaaf", "nhl", "nba"}   # sharp markets: 1%-to-bar plays are logged + graded (not posted) as a test
+TEST_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls", "laliga", "seriea", "bundes", "ligue1"}   # sharp markets: 1%-to-bar plays are logged + graded (not posted) as a test
 TEST_MIN = 0.01
 OVERCAP_MAX = 0.30         # 12-30% "edges" (above MAX_EV) are logged + graded, not posted, to test the cap
 POST_WITHIN_H = float(os.environ.get("SCAN_POST_WITHIN_H", "12"))   # plays further out are logged + graded, not posted
@@ -1691,6 +1693,12 @@ BOT_CAN_POST = [True]
 
 
 def discord_send(text, edit_id=None, buttons=True, ch=None, link=None):
+    if PAPER:   # silent: behave as if posted, so plays are logged and tracked exactly as alerts would be
+        return edit_id or f"paper-{abs(hash(text)) % 10**10}"
+    return _discord_send(text, edit_id, buttons, ch, link)
+
+
+def _discord_send(text, edit_id=None, buttons=True, ch=None, link=None):
     """Post one alert (returns its message id), or edit an earlier one in place (no new notification).
     With the bot: posted by the bot with Bet it / Pass buttons. Without it (or no Send Messages permission): webhook."""
     if DRY:
@@ -1780,6 +1788,8 @@ _TROPHY = [None]
 
 
 def report_send(text):
+    if PAPER:
+        return None
     """Reports (morning report, nightly wrap-up, bets by book) go to the 'trophy room' thread under #value-plays, so
     they don't get lost between alerts; the channel itself if the thread can't be found."""
     if DRY or not bot_on():
@@ -1808,6 +1818,12 @@ def bot_on():
 
 
 def bot(method, path, **kw):
+    if PAPER and method != "GET":   # silent: no posts, edits, reactions or deletes
+        return {"id": f"paper-{abs(hash(path + str(kw.get('json'))[:200])) % 10**10}"}
+    return _bot(method, path, **kw)
+
+
+def _bot(method, path, **kw):
     r = requests.request(method, f"{DAPI}{path}", headers={"Authorization": f"Bot {BOT}"}, timeout=20, **kw)
     if r.status_code == 429:
         time.sleep(float(r.json().get("retry_after", 1)) + 0.2)
@@ -2507,7 +2523,7 @@ def record(found, seen, now):
                       and f"{x['sport']}_{x['event_id']}_{x['kind']}_{x['side']}" == fam),
                      key=lambda x: x.get("alerted_at") or "")
         extra = {"size_usd": round(size)} if size else {}
-        base = dict(**p, event_id=gid, home=g["home"], away=g["away"], start=g["start"], fair_at=g["at"],
+        base = dict(**p, event_id=gid, home=g["home"], away=g["away"], start=g["start"], fair_at=g["at"], paper=PAPER,
                     **({"okey": g["okey"]} if g.get("okey") else {}), **extra)
         try:
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)

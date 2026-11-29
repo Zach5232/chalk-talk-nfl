@@ -49,6 +49,7 @@ jobs:
           PROPHETX_SECRET_KEY: ${{ secrets.PROPHETX_SECRET_KEY }}
           SCAN_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.post || 'true' }}
           SCAN_SPORTS: ${{ inputs.sports }}
+          SCAN_PAPER: 'true'   # owner: Discord silent while we test on paper (set to 'false' to post again)
         run: |
           MODE="${{ inputs.mode }}"
           if [ -z "$MODE" ]; then
