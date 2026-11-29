@@ -3360,6 +3360,15 @@ def close_lines(sport, games, plays, now):
         doc = {k: v for k, v in p.items() if k != "_id"}
         doc.update(p_close=round(pc, 4), p_close_pin=round(pp, 4) if pp is not None else None, close_at=now.isoformat(),
                    close_pull=g.get("at"))
+        try:   # every way of building the close, to test which one actually predicts results
+            cv = fair_variants(sport, g, p["kind"], p["side"], p["line"], None, now)
+            cv["exonly"] = _fair_w(sport, p["kind"], views, p["line"], p["side"], None,
+                                   lambda bk, w: 1.0 if bk in EXCHANGES else 0.0)
+            cv["booksonly"] = _fair_w(sport, p["kind"], views, p["line"], p["side"], None,
+                                      lambda bk, w: 0.0 if bk in EXCHANGES or bk == SHARP else 1.0)
+            doc["cv"] = {k: round(v, 4) for k, v in cv.items() if isinstance(v, (int, float))}
+        except Exception:  # noqa: BLE001 -- the test never blocks the close
+            pass
         fs_set(f"scan_plays/{p.get('_id') or play_id(p, p['event_id'])}", doc)
         p.update(doc)
         n += 1
@@ -5058,6 +5067,19 @@ def main():
         row("price -150 or shorter", [x for x in ps if x["odds"] <= -150])
         row("price -149 to +149", [x for x in ps if -150 < x["odds"] < 150])
         row("price +150 or longer", [x for x in ps if x["odds"] >= 150])
+        # which closing line predicts results best? (Brier: lower = better), and does beating it mean winning?
+        cvp = [x for x in ps if x["result"] in ("win", "loss") and x.get("cv")]
+        if cvp:
+            print(f"closing-line test: {len(cvp)} plays with every close version (lower Brier = closer to what happened)")
+            for k in sorted({k for x in cvp for k in x["cv"]}):
+                xs = [x for x in cvp if x["cv"].get(k) is not None]
+                if len(xs) < 30:
+                    continue
+                br = sum((x["cv"][k] - (x["result"] == "win")) ** 2 for x in xs) / len(xs)
+                bp = sum((1 / (1 + payout(x["odds"], x["book"], x["sport"])) - (x["result"] == "win")) ** 2 for x in xs) / len(xs)
+                beat = [x for x in xs if x["cv"][k] * (1 + payout(x["odds"], x["book"], x["sport"])) > 1]
+                roi = (sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in beat) / len(beat)) if beat else 0
+                print(f"  close={k:10s} n{len(xs):5d}  Brier {br:.4f} (our price {bp:.4f})  beat it: {len(beat):5d} plays, ROI {roi:+.1%}")
         return
     if a.mode == "calib":   # results check: predicted win chance vs actual wins (counts and percentages only)
         now = datetime.now(timezone.utc)
