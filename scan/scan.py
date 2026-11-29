@@ -4991,7 +4991,7 @@ def main():
               if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")
               and x.get("kind") != "future"]
         print(f"paper report: {len(ps)} graded plays starting since {since[:16]}")
-        print("  slice                         bets   won  price-said  fair-said   won-vs-price   ROI/bet   avg CLV  CLV+%")
+        print("  slice                  games  bets   won  price-said  fair-said   won-vs-price   ROI/bet   avg CLV  CLV+%")
 
         def row(name, xs, mn=10):
             xs = [x for x in xs if x["result"] != "push"]
@@ -4999,12 +4999,15 @@ def main():
                 return
             n = len(xs); w = sum(x["result"] == "win" for x in xs)
             imp = [1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x in xs]
-            sd = sum(q * (1 - q) for q in imp) ** 0.5
+            gr_ = {}   # plays on the same game move together: the honest spread is per game, not per play
+            for x, q in zip(xs, imp):
+                gr_[x["event_id"]] = gr_.get(x["event_id"], 0.0) + (x["result"] == "win") - q
+            sd = (sum(v * v for v in gr_.values()) * len(gr_) / max(len(gr_) - 1, 1)) ** 0.5
             ew = sum(x["p_fair"] for x in xs)
             roi = sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in xs) / n
             cl = [x["clv"] for x in xs if x.get("clv") is not None]
             cs = f"{sum(cl) / len(cl):+7.1%}  {sum(c > 0 for c in cl) / len(cl):4.0%}" if cl else "      -     -"
-            print(f"  {name:28s} {n:5d} {w:5d}  {sum(imp):9.1f}  {ew:9.1f}   {w - sum(imp):+6.1f} ({(w - sum(imp)) / sd if sd else 0:+.1f}sd)"
+            print(f"  {name[:22]:22s} g{len(gr_):4d} {n:5d} {w:5d}  {sum(imp):9.1f}  {ew:9.1f}   {w - sum(imp):+6.1f} ({(w - sum(imp)) / sd if sd else 0:+.1f}sd)"
                   f"  {roi:+7.1%}  {cs}")
         def hrs(x):
             t = x.get("alerted_at") or x.get("found")
@@ -5021,6 +5024,24 @@ def main():
         for sp in SPORTS:
             row(f"sport {sp}", [x for x in ps if x["sport"] == sp])
             row(f"  {sp} team totals", [x for x in ps if x["sport"] == sp and x.get("tt")])
+            row(f"  {sp} overs", [x for x in ps if x["sport"] == sp and x["kind"] == "total" and x["side"] == "a"])
+            row(f"  {sp} unders", [x for x in ps if x["sport"] == sp and x["kind"] == "total" and x["side"] == "b"])
+        ov = [x for x in ps if x["kind"] == "total" and x["side"] == "a"]
+        un = [x for x in ps if x["kind"] == "total" and x["side"] == "b"]
+        for bk in sorted({x["book"] for x in ov}):
+            row(f"overs @ {bk}", [x for x in ov if x["book"] == bk])
+        for lab, xs_ in (("overs", ov), ("unders", un)):
+            row(f"{lab} main line", [x for x in xs_ if (x.get("off_main") or 0) < 0.25])
+            row(f"{lab} alt 0.5-3", [x for x in xs_ if 0.25 <= (x.get("off_main") or 0) < 3.25])
+            row(f"{lab} alt 3+", [x for x in xs_ if (x.get("off_main") or 0) >= 3.25])
+            row(f"{lab} plus money", [x for x in xs_ if x["odds"] > 0])
+            row(f"{lab} minus money", [x for x in xs_ if x["odds"] < 0])
+            row(f"{lab} CLV+", [x for x in xs_ if (x.get("clv") or 0) > 0])
+            row(f"{lab} CLV-", [x for x in xs_ if x.get("clv") is not None and x["clv"] <= 0])
+            row(f"{lab} posted", [x for x in xs_ if x.get("alerted")])
+        for d_ in sorted({datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%m-%d") for x in ps}):
+            row(f"day {d_}", [x for x in ps if datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%m-%d") == d_])
+            row(f"  {d_} overs", [x for x in ov if datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%m-%d") == d_])
         for bk in sorted({x["book"] for x in ps}):
             row(f"book {bk}", [x for x in ps if x["book"] == bk])
         for lab, lo, hi in (("main line", -1, 0.25), ("alt 0.5-1", 0.25, 1.25), ("alt 1.5-3", 1.25, 3.25), ("alt 3+", 3.25, 99)):
