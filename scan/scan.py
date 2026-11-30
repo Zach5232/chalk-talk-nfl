@@ -512,6 +512,7 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
                 p_fair=round(pw, 4), fair_odds=american(pw), ev=round(ev, 4), ev_pin=round(ev_pin, 4),
                 stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL), to_win=round(to_win, 2), good_to=good, bar=bar,
                 price_prob=round(price_prob if price_prob is not None else prob(odds), 4), off_main=off_main,
+                pin_exact=any(abs(l0 - line) < 1e-9 for l0 in pin) if (pin and line is not None) else None,
                 **({"test": True} if test else {}), **({"overcap": True} if overcap else {}))
 
 
@@ -5188,6 +5189,12 @@ def main():
             row(lab, [x for x in ps if x.get("pin_age_min") is not None and lo <= x["pin_age_min"] < hi])
         for lab, lo, hi in (("alt priced <10 min old", 0, 10), ("alt priced 10-30 min", 10, 30), ("alt priced 30+ min", 30, 1e9)):
             row(lab, [x for x in ps if x.get("alt_age_min") is not None and lo <= x["alt_age_min"] < hi])
+        row("alt, Pinnacle priced that exact number", [x for x in ps if (x.get("off_main") or 0) > 0 and x.get("pin_exact") is True])
+        row("alt, number estimated from main line", [x for x in ps if (x.get("off_main") or 0) > 0 and x.get("pin_exact") is False])
+        for sp in ("ncaab", "nba", "nhl", "nfl", "ncaaf"):
+            row(f"{sp} main line", [x for x in ps if x["sport"] == sp and x["kind"] != "h2h" and (x.get("off_main") or 0) < 0.25])
+            row(f"{sp} alt lines", [x for x in ps if x["sport"] == sp and x["kind"] != "h2h" and (x.get("off_main") or 0) >= 0.25])
+            row(f"  {sp} alts @ novig", [x for x in ps if x["sport"] == sp and x["book"] == "novig" and (x.get("off_main") or 0) >= 0.25])
         row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
         row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
         row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
