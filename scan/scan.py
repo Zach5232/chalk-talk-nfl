@@ -2560,6 +2560,9 @@ def record(found, seen, now):
         try:
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
             base["bv"] = book_views(p["sport"], g, p["kind"], p["side"], p["line"])
+            pu = ((g.get("upd") or {}).get(p["kind"]) or {}).get(SHARP)
+            if pu:   # how old Pinnacle's own price was when this play was found (stale-vs-stale test)
+                base["pin_age_min"] = round((now - datetime.fromisoformat(pu.replace("Z", "+00:00"))).total_seconds() / 60, 1)
             if p["sport"] == "nhl":
                 ge = goalies_for(g)
                 if ge:   # for the review: CLV with confirmed vs unconfirmed starters
@@ -5142,6 +5145,17 @@ def main():
         row("Novig-led (book vs Novig's new price)", [x for x in ps if x.get("nvled")])
         for bk in sorted({x["book"] for x in ps if x.get("nvled")}):
             row(f"  Novig-led @ {bk}", [x for x in ps if x.get("nvled") and x["book"] == bk])
+        def fair_age(x):
+            try:
+                return (datetime.fromisoformat(x.get("alerted_at") or x["found"]) - datetime.fromisoformat(x["fair_at"])).total_seconds() / 60
+            except (KeyError, TypeError, ValueError):
+                return None
+        for lab, lo, hi in (("fair line 0-2 min old", 0, 2), ("fair line 2-5 min old", 2, 5), ("fair line 5-10 min old", 5, 10),
+                            ("fair line 10+ min old", 10, 1e9)):
+            row(lab, [x for x in ps if fair_age(x) is not None and lo <= fair_age(x) < hi])
+            row(f"  exchanges, {lab[11:]}", [x for x in ps if x["book"] in EXCHANGES and fair_age(x) is not None and lo <= fair_age(x) < hi])
+        for lab, lo, hi in (("Pinnacle price <2 min old", 0, 2), ("Pinnacle price 2-10 min", 2, 10), ("Pinnacle price 10+ min", 10, 1e9)):
+            row(lab, [x for x in ps if x.get("pin_age_min") is not None and lo <= x["pin_age_min"] < hi])
         row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
         row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
         row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
