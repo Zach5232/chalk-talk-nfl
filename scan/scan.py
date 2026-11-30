@@ -468,6 +468,45 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 
 def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
+    """The live rule, then (paper test, owner Nov 30: 'we rely too much on Pinnacle') a Pinnacle-light check: every book
+    weighted 1x, Pinnacle included, and no Pinnacle-alone veto. Plays only that version finds are logged as tests."""
+    p = _evaluate(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
+    if p is not None or not allow_test or side == "d":
+        return p
+    try:
+        views = (g.get("views") or {}).get(kind)
+        if not views:
+            return None
+        pe = _fair_w(sport, kind, views, line, side, book, lambda bk, w: 1.0)
+        if pe is None:
+            return None
+        pay = payout(odds, book, sport)
+        ev = pe * (pay + 1) - 1
+        hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
+        if not (NOPIN_BAR <= ev <= MAX_EV) or hrs * 60 < START_BUFFER_MIN:
+            return None
+        if kind == "spread" and line == 0 and SPORTS[sport].get("three_way"):
+            return None
+        pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
+        stake = min(ev / pay * KELLY, MAX_STAKE)
+        ppw = fair_side(sport, kind, views, line, side, only=SHARP)
+        return dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds), label=label(g, kind, side, line),
+                    p_fair=round(pe, 4), fair_odds=american(pe), ev=round(ev, 4),
+                    ev_pin=round(ppw * (pay + 1) - 1, 4) if ppw is not None else None,
+                    stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL), to_win=round(bet_size(stake * BANKROLL) * pay, 2),
+                    good_to=american(pe / (1 + NOPIN_BAR)), bar=NOPIN_BAR,
+                    price_prob=round(price_prob if price_prob is not None else prob(odds), 4),
+                    off_main=round(abs(line - pin[0]), 1) if (pin and line is not None) else 0.0,
+                    pin_exact=any(abs(l0 - line) < 1e-9 for l0 in pin) if (pin and line is not None) else None,
+                    test=True, nopin=True)
+    except Exception:  # noqa: BLE001 -- the test never blocks the scan
+        return None
+
+
+NOPIN_BAR = 0.02
+
+
+def _evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
     """A play dict if (book, odds) on this side clears the bar, else None. g = saved game (with views)."""
     views = (g.get("views") or {}).get(kind)
     if not views:
@@ -643,7 +682,7 @@ def fs_recent(collection, field, since_iso):
 def play_id(p, event_id):
     line = "ml" if p["line"] is None else f"{p['line']:g}"
     return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{p['sport']}_{event_id}_{p['kind']}_{p['side']}_{line}_{p['book']}"
-                  + ("_nvl" if p.get("nvled") else ""))
+                  + ("_nvl" if p.get("nvled") else "") + ("_npn" if p.get("nopin") else ""))
 
 
 # ---------------- credits ----------------
@@ -2564,7 +2603,7 @@ def record(found, seen, now):
     another line with 2%+ more EV) edits that same Discord message instead of posting again."""
     best = {}
     for gid, g, p, size in found:   # one play per game / market / side: the best EV across books and alt lines
-        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")),   # test plays never crowd out real ones,
+        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")), bool(p.get("nopin")),   # test plays never crowd out real ones,
              p["book"] in LOG_ONLY_BOOKS or book_paused(p["book"], now))     # nor do log-only / out-of-funds books
         if k not in best or p["ev"] > best[k][2]["ev"]:
             best[k] = (gid, g, p, size)
@@ -5173,6 +5212,10 @@ def main():
             row(lab, [x for x in ps if lo <= x["ev"] < hi])
         for lab, lo, hi in (("found <1h out", 0, 1), ("found 1-3h out", 1, 3), ("found 3-6h out", 3, 6), ("found 6h+ out", 6, 999)):
             row(lab, [x for x in ps if lo <= hrs(x) < hi])
+        row("Pinnacle-light only (Pinnacle 1x, no veto)", [x for x in ps if x.get("nopin")])
+        row("  Pinnacle-light: sportsbooks", [x for x in ps if x.get("nopin") and x["book"] not in EXCHANGES])
+        row("  Pinnacle-light: exchanges", [x for x in ps if x.get("nopin") and x["book"] in EXCHANGES])
+        row("  Pinnacle-light: Pinnacle itself disagreed", [x for x in ps if x.get("nopin") and (x.get("ev_pin") or 0) < 0])
         row("Novig-led (book vs Novig's new price)", [x for x in ps if x.get("nvled")])
         for bk in sorted({x["book"] for x in ps if x.get("nvled")}):
             row(f"  Novig-led @ {bk}", [x for x in ps if x.get("nvled") and x["book"] == bk])
