@@ -3834,7 +3834,7 @@ def venue_moves(sport, S, q, now):
                              snap={o[0]: round(v, 4) for o, v in mids.items() if o[1:] == k[1:] and o[0] != venue}))
     prev.update(mids)
     for ev in pend:   # 10 minutes on: which other venues moved the same way (0.5%+)?
-        if "fol" not in ev and (now - datetime.fromisoformat(ev["t"])).total_seconds() >= MOVE_FOLLOW_MIN * 60:
+        if "fol" not in ev and "snap" in ev and (now - datetime.fromisoformat(ev["t"])).total_seconds() >= MOVE_FOLLOW_MIN * 60:
             d = 1 if ev["to"] > ev["frm"] else -1
             ev["fol"] = {o: int((mids.get((o, ev["gid"], ev["kind"], ev["line"]), v) - v) * d >= 0.005)
                          for o, v in ev["snap"].items()}
