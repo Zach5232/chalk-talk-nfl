@@ -70,7 +70,7 @@ jobs:
                 echo "overnight -- listening for taps for $((WAIT / 60)) minutes"
                 python3 scan/scan.py listen --minutes "$((WAIT / 60))" || sleep 1800; exit 0
               fi
-              [ "$MIN" -lt 10 ] && { echo "under 10 minutes left tonight -- handing off"; exit 0; }
+              [ "$MIN" -lt 10 ] && { echo "under 10 minutes left tonight -- waiting for the overnight hand-off"; sleep $(( MIN * 60 + 60 )); exit 0; }
               python3 scan/scan.py grade || true   # finals + the morning report (posts once, mornings only)
               python3 scan/scan.py futures || true # futures board + alerts (once a day)
             fi
