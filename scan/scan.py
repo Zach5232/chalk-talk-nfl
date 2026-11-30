@@ -921,6 +921,58 @@ def merge_alt_views(S, now=None, alt_newer=False):
                 g["views"][kind] = cur + [v for v in vs if (v[0], v[2]) not in have]
 
 
+ALT_CHECK = {}   # (sport, kind, distance bucket) -> [n, sum |err|, sum err]; formula vs Pinnacle's own alternate prices
+ALT_SD_FIT = {}  # (sport, kind) -> [fitted sd per game]
+
+
+def alt_formula_check(sport, g, rows):
+    """How well the formula (main line + normal curve, fixed sd) predicts Pinnacle's real alternate prices -- free,
+    from the alternate pull we already paid for. Also fits the sd each game's ladder actually implies."""
+    for kind in ("spread", "total"):
+        main = [v for v in ((g.get("views") or {}).get(kind) or []) if v[0] == SHARP]
+        alts = [(r["line"], devig(prob(r["a"]), prob(r["b"]))) for r in rows.get(kind, []) if r["book"] == SHARP]
+        if not main or not alts:
+            continue
+        l0, q0 = main[0][2], main[0][3]
+        fn = mover(sport, kind, l0, q0)
+        pts = [(l, q) for l, q in alts if abs(l - l0) > 1e-9]
+        for l, q in pts:
+            d = abs(l - l0)
+            b = "0.5-1" if d <= 1 else "1.5-2.5" if d <= 2.5 else "3-5" if d <= 5 else "5+"
+            e = fn(l) - q
+            a = ALT_CHECK.setdefault((sport, kind, b), [0, 0.0, 0.0])
+            a[0] += 1; a[1] += abs(e); a[2] += e
+        if len(pts) >= 3:   # the sd this game's ladder implies (grid search)
+            sd0 = SPORTS[sport]["sd"][kind]
+            best = None
+            for k in range(50, 201, 5):
+                sd = sd0 * k / 100
+                z = N.inv_cdf(min(max(q0, 1e-4), 1 - 1e-4))
+                if kind == "spread":
+                    mu = sd * z - l0
+                    f = lambda new: N.cdf((mu + new) / sd)
+                else:
+                    mu = l0 + sd * z
+                    f = lambda new: 1 - N.cdf((new - mu) / sd)
+                err = sum((f(l) - q) ** 2 for l, q in pts)
+                if best is None or err < best[0]:
+                    best = (err, sd)
+            ALT_SD_FIT.setdefault((sport, kind), []).append(round(best[1], 2))
+
+
+def alt_check_log(sport):
+    for kind in ("spread", "total"):
+        parts = []
+        for b in ("0.5-1", "1.5-2.5", "3-5", "5+"):
+            a = ALT_CHECK.get((sport, kind, b))
+            if a and a[0]:
+                parts.append(f"{b} pts: n{a[0]} off by {a[1] / a[0]:.1%} avg (bias {a[2] / a[0]:+.1%})")
+        fits = sorted(ALT_SD_FIT.get((sport, kind), []))
+        if parts:
+            fit = f"; ladder sd median {fits[len(fits) // 2]:g} vs formula {SPORTS[sport]['sd'][kind]:g} ({len(fits)} games)" if fits else ""
+            log(f"[{sport}] alt formula check {kind}: " + " | ".join(parts) + fit)
+
+
 def pull_alts(sport, S, now, st):
     """Alternate spreads / totals for games starting soon: their views join the fair line (Pinnacle prices each of
     its alternates itself -- no half-point estimate), and every book's alternate at those numbers is checked."""
@@ -962,6 +1014,11 @@ def pull_alts(sport, S, now, st):
         rows = alt_rows(r.json(), three_way=soc)
         if not any(x["book"] == SHARP for v in rows.values() for x in v):
             continue          # no Pinnacle alternates: nothing trustworthy to price against
+        if not soc:
+            try:
+                alt_formula_check(sport, g, rows)
+            except Exception:  # noqa: BLE001
+                pass
         n += 1
         S["alt_views"][gid] = {k: fair_views(sport, k, v) for k, v in rows.items() if v}
         S.setdefault("alt_meta", {})[gid] = {"at": now.isoformat(),
@@ -984,6 +1041,7 @@ def pull_alts(sport, S, now, st):
                         plays.append((gid, g, p, None))
     if n:
         log(f"[{sport}] alternate lines: {n} game(s), {cost} credits, {len(plays)} play(s)")
+        alt_check_log(sport)
     return plays
 
 
