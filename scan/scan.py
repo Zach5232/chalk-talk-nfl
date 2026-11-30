@@ -180,6 +180,7 @@ MIN_PULL_GAP_MIN = 15
 STEAM_MOVE = 0.015          # an exchange's two-sided mid moving this much in a minute = a line move (logged; who leads is measured, not assumed)
 STEAM_PULL_GAP_MIN = 5      # ... -> re-price the sportsbooks within minutes (paper test: are any books still behind?)
 STEAM_TAG_MIN = 6           # plays found this soon after an exchange move are tagged (paper test)
+FINAL_CLOSE_MIN = 5        # a close taken more than this before the start is re-taken once within it
 CLOSE_WINDOW_MIN = 12       # closing-line pull this close to the start (and any later pre-game pull updates it)
 START_BUFFER_MIN = 3       # no plays this close to (or after) the start: prices turn live and the fair line is pregame
 
@@ -1063,7 +1064,48 @@ def alt_formula_check(sport, g, rows):
             ALT_SD_FIT.setdefault((sport, kind), []).append(round(best[1], 2))
 
 
+LADDER_SD = {}   # (sport, kind, book) -> [sd fitted to that book's own ladder, per game]
+
+
+def ladder_sd_fit(sport, rows):
+    """For every book with 3+ numbers: the bell-curve width that best fits its own ladder (anchored on its number
+    nearest 50%) -- tests the fixed widths the formula assumes, team totals included."""
+    for kind, rs in rows.items():
+        sd0 = SPORTS[sport]["sd"].get(kind)
+        if not sd0:
+            continue
+        per = {}
+        for r in rs:
+            per.setdefault(r["book"], []).append((r["line"], devig(prob(r["a"]), prob(r["b"]))))
+        for bk, pts in per.items():
+            if len(pts) < 3:
+                continue
+            l0, q0 = min(pts, key=lambda t: abs(t[1] - 0.5))
+            others = [(l, q) for l, q in pts if l != l0]
+            best = None
+            for k in range(40, 251, 5):
+                sd = sd0 * k / 100
+                z = N.inv_cdf(min(max(q0, 1e-4), 1 - 1e-4))
+                if kind == "spread":
+                    mu = sd * z - l0
+                    err = sum((N.cdf((mu + l) / sd) - q) ** 2 for l, q in others)
+                else:
+                    mu = l0 + sd * z
+                    err = sum((1 - N.cdf((l - mu) / sd) - q) ** 2 for l, q in others)
+                if best is None or err < best[0]:
+                    best = (err, sd)
+            LADDER_SD.setdefault((sport, kind, bk), []).append(round(best[1], 2))
+
+
 def alt_check_log(sport):
+    for kind in ("spread", "total", "tt_home", "tt_away"):
+        bits = []
+        for (sp, k, bk), xs in sorted(LADDER_SD.items()):
+            if sp == sport and k == kind and xs:
+                ys = sorted(xs)
+                bits.append(f"{bk} {ys[len(ys) // 2]:g} (n{len(ys)})")
+        if bits:
+            log(f"[{sport}] ladder width {kind} (formula uses {SPORTS[sport]['sd'].get(kind)}): " + ", ".join(bits))
     for kind in ("spread", "total"):
         parts = []
         for b in ("0.5-1", "1.5-2.5", "3-5", "5+"):
@@ -1122,11 +1164,16 @@ def pull_alts(sport, S, now, st):
         alt_coverage(sport, rows)
         if not soc:
             try:
+                ladder_sd_fit(sport, rows)
                 alt_formula_check(sport, g, rows)
             except Exception:  # noqa: BLE001
                 pass
         n += 1
         S["alt_views"][gid] = {k: fair_views(sport, k, v) for k, v in rows.items() if v}
+        for k_, rs in rows.items():
+            have = {(r_[0], r_[1]) for r_ in (g.setdefault("raw", {}).get(k_) or [])}
+            g["raw"][k_] = (g["raw"].get(k_) or []) + [[r_["book"], r_["line"], r_["a"], r_["b"]] for r_ in rs
+                                                        if (r_["book"], r_["line"]) not in have]
         S.setdefault("alt_meta", {})[gid] = {"at": now.isoformat(),
                                              "main": {k: _pin_main(g, k) for k in ("spread", "total") if _pin_main(g, k) is not None}}
         merge_alt_views({"games": {gid: g}, "alt_views": {gid: S["alt_views"][gid]}}, alt_newer=True)
@@ -1277,6 +1324,14 @@ def pull(sport, now, st, reason):
         g = dict(home=ev["home_team"], away=ev["away_team"], start=ev["commence_time"].replace("Z", "+00:00"),
                  at=now.isoformat(), views={k: fair_views(sport, k, rows) for k, rows in q.items() if rows},
                  okey=ev.get("_okey"), upd=upd, **({"three_way": True} if three else {}))
+        g["raw"] = {k: [[r_["book"], r_["line"], r_["a"], r_["b"]] for r_ in rows if "d" not in r_] for k, rows in q.items() if rows}
+        for k_, bks in upd.items():   # how old each book's price was when we pulled it (feed freshness, per book)
+            for bk, t_ in bks.items():
+                try:
+                    FEED_AGE.setdefault((sport, bk), []).append(
+                        max(0.0, (now - datetime.fromisoformat(t_.replace("Z", "+00:00"))).total_seconds() / 60))
+                except (ValueError, AttributeError):
+                    pass
         if three:
             dnb_views(g)
         games[ev["id"]] = g
@@ -1294,6 +1349,7 @@ def pull(sport, now, st, reason):
                     p = evaluate(sport, g, kind, side, row["line"], row["book"], row[side], now, allow_test=True)
                     if p:
                         plays.append((ev["id"], g, p, None))
+    feed_age_log(sport)
     try:
         book_tally(sport, for_tally, now)
     except Exception as e:  # noqa: BLE001 -- the scorecard never blocks alerts
@@ -1931,6 +1987,53 @@ def exchange_quotes(sport, games, ml_only=False):
 
 
 EXVIEW_MAX_MIN = 10
+FEED_AGE = {}   # (sport, book) -> minutes old at pull time
+FEED_AGE_LOGGED = {}
+
+
+def feed_age_log(sport):
+    """Once an hour per sport: the median age of each book's prices when we pulled them (who is stale in the feed)."""
+    t = time.time()
+    if t - FEED_AGE_LOGGED.get(sport, 0) < 3600:
+        return
+    FEED_AGE_LOGGED[sport] = t
+    bits = []
+    for (sp, bk), xs in sorted(FEED_AGE.items()):
+        if sp == sport and xs:
+            ys = sorted(xs[-2000:])
+            bits.append(f"{bk} {ys[len(ys) // 2]:.1f}m (90%: {ys[int(len(ys) * 0.9)]:.0f}m)")
+    if bits:
+        log(f"[{sport}] feed price age at pull, median: " + ", ".join(bits))
+
+
+def _devig_all(ia, ib):
+    """P(side A) under four standard ways of removing the book's margin."""
+    out = {"power": devig(ia, ib), "mult": ia / (ia + ib), "add": min(max(ia - (ia + ib - 1) / 2, 0.001), 0.999)}
+    sm = ia + ib
+    lo, hi = 0.0, 0.4   # Shin: margin explained by informed money
+    for _ in range(40):
+        z = (lo + hi) / 2
+        ps = [((z * z + 4 * (1 - z) * x * x / sm) ** 0.5 - z) / (2 * (1 - z)) for x in (ia, ib)]
+        if sum(ps) > 1:
+            lo = z
+        else:
+            hi = z
+    out["shin"] = ((z * z + 4 * (1 - z) * ia * ia / sm) ** 0.5 - z) / (2 * (1 - z))
+    return out
+
+
+def devig_variants(sport, g, kind, side, line, book):
+    """Consensus at this exact number (today's weights, the book being checked left out) under each devig method."""
+    rows = [r for r in ((g.get("raw") or {}).get(kind) or []) if r[0] != book and r[1] == line]
+    if len(rows) < 2:
+        return {}
+    acc = {}
+    for bk, l_, a_, b_ in rows:
+        w = CIRCA_W.get(sport, 1.0) if bk == "circasports" else WEIGHTS.get(bk, 1.0)
+        for m, q in _devig_all(prob(a_), prob(b_)).items():
+            acc.setdefault(m, []).append((w, q))
+    return {m: [round((lambda pa: pa if side == "a" else 1 - pa)(sum(w * q for w, q in v) / sum(w for w, _ in v)), 4), len(v)]
+            for m, v in acc.items()}
 
 
 def exchange_views(games, quotes_, now):
@@ -2832,6 +2935,10 @@ def record(found, seen, now):
         try:
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
             base["bv"] = book_views(p["sport"], g, p["kind"], p["side"], p["line"])
+            base["dv"] = devig_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"])
+            bu = ((g.get("upd") or {}).get(p["kind"]) or {}).get(p["book"])
+            if bu:   # how old this book's own price was in the feed when we found the play
+                base["book_age_min"] = round((now - datetime.fromisoformat(bu.replace("Z", "+00:00"))).total_seconds() / 60, 1)
             if g.get("alt_at") and p.get("off_main"):
                 base["alt_age_min"] = round((now - datetime.fromisoformat(g["alt_at"])).total_seconds() / 60, 1)
             pu = ((g.get("upd") or {}).get(p["kind"]) or {}).get(SHARP)
@@ -3597,7 +3704,8 @@ def _clean(v):
 
 def save_fair(sport, games, pulled, mids):
     """Saves a sport's fair lines. A failed save is logged, never fatal: the loop keeps its lines in memory."""
-    doc = dict(games_json=json.dumps(_clean(games), default=str, separators=(",", ":")), pulled=pulled,
+    slim = {k: {kk: vv for kk, vv in g.items() if kk not in ("raw", "exviews")} for k, g in games.items()}
+    doc = dict(games_json=json.dumps(_clean(slim), default=str, separators=(",", ":")), pulled=pulled,
                mids=json.dumps(_clean(mids), default=str))
     try:
         fs_set(f"scan_state/fair_{sport}", doc)
@@ -3640,7 +3748,8 @@ def close_lines(sport, games, plays, now):
             continue
         doc = {k: v for k, v in p.items() if k != "_id"}
         doc.update(p_close=round(pc, 4), p_close_pin=round(pp, 4) if pp is not None else None, close_at=now.isoformat(),
-                   close_pull=g.get("at"))
+                   close_pull=g.get("at"),
+                   close_min_before=round((datetime.fromisoformat(g["start"]) - datetime.fromisoformat(g["at"])).total_seconds() / 60, 1))
         try:   # every way of building the close, to test which one actually predicts results
             cv = fair_variants(sport, g, p["kind"], p["side"], p["line"], None, now)
             cv["exonly"] = _fair_w(sport, p["kind"], views, p["line"], p["side"], None,
@@ -3964,6 +4073,11 @@ def watch(minutes, sports):
                           and now < datetime.fromisoformat(p["start"]) < now + timedelta(minutes=CLOSE_WINDOW_MIN)]
             if open_plays and age_min >= 8:
                 reasons.append("closing line")
+            late = [p for p in seen.values() if p.get("sport") == s and p.get("p_close") is not None and p.get("close_pull")
+                    and now < datetime.fromisoformat(p["start"]) < now + timedelta(minutes=FINAL_CLOSE_MIN)
+                    and (datetime.fromisoformat(p["start"]) - datetime.fromisoformat(p["close_pull"])).total_seconds() > FINAL_CLOSE_MIN * 60]
+            if late and age_min >= 3 and "closing line" not in reasons:
+                reasons.append("closing line")   # the close was taken early: once more, minutes before the start
             full = cycle % FULL_EVERY == 1
             q = exchange_quotes(s, S["games"], ml_only=not full) if upcoming else []
             n_quotes += len(q)
@@ -4002,11 +4116,18 @@ def watch(minutes, sports):
                 S["inj"] = cur          # news stays pending until a pull has priced it
             if news:
                 reasons.append(f"injury news ({len(news)} team(s))")
+                for gid_, g_ in upcoming.items():
+                    if any(name_hits(t_, g_["home"]) or name_hits(t_, g_["away"]) or name_hits(g_["home"], t_)
+                           or name_hits(g_["away"], t_) for t_ in news):
+                        S.setdefault("news_at", {})[gid_] = now.isoformat()
             if s == "nhl" and upcoming:
                 try:
                     snap, gch = goalie_changes(S.get("goalies"), upcoming)
                     if gch:
                         reasons.append(f"goalie news ({len(gch)} game(s))")
+                        for x_ in (gch if isinstance(gch, (list, set, tuple)) else []):
+                            if isinstance(x_, str) and x_ in upcoming:
+                                S.setdefault("news_at", {})[x_] = now.isoformat()
                         news = news or gch    # lets it pull after the shorter news gap
                     S["goalies"] = snap
                 except Exception:  # noqa: BLE001
@@ -4080,6 +4201,9 @@ def watch(minutes, sports):
                     t_ = (S.get("steam_at") or {}).get(gid_)
                     if t_ and (now - datetime.fromisoformat(t_)).total_seconds() <= STEAM_TAG_MIN * 60:
                         p_["steam"] = True
+                    n_ = (S.get("news_at") or {}).get(gid_)
+                    if n_:   # minutes since injury / goalie news on this game
+                        p_["news_min"] = round((now - datetime.fromisoformat(n_)).total_seconds() / 60, 1)
             if found:
                 apply_taps(seen)   # your latest taps (Bet it / Line moved / Pass) count before anything new is posted
                 n_alerts += record(found, seen, now)
@@ -5528,6 +5652,16 @@ def main():
         ps = [x for x in fs_recent("scan_plays", "start", since)
               if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")
               and x.get("kind") != "future"]
+        allp = [x for x in fs_recent("scan_plays", "start", since) if x.get("kind") != "future"]
+        old = [x for x in allp if datetime.fromisoformat(x["start"]) < now - timedelta(hours=6)]
+        cnt = {}
+        for x in old:
+            r_ = x.get("result") or "UNGRADED"
+            r_ = "void" if r_.startswith("void") else r_
+            cnt.setdefault(x["sport"], {}).setdefault(r_, 0)
+            cnt[x["sport"]][r_] += 1
+        print("grading audit (plays started 6h+ ago): " + "; ".join(
+            f"{sp} " + ", ".join(f"{k} {v}" for k, v in sorted(d.items())) for sp, d in sorted(cnt.items())))
         print(f"paper report: {len(ps)} graded plays starting since {since[:16]}")
         print("  slice                  games  bets   won  price-said  fair-said   won-vs-price   ROI/bet   avg CLV  CLV+%")
 
@@ -5658,6 +5792,38 @@ def main():
         row("price -150 or shorter", [x for x in ps if x["odds"] <= -150])
         row("price -149 to +149", [x for x in ps if -150 < x["odds"] < 150])
         row("price +150 or longer", [x for x in ps if x["odds"] >= 150])
+        print("EV cutoff test (every play at or above the cutoff):")
+        for c_ in (0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.08, 0.12):
+            row(f"EV >= {c_:.1%}", [x for x in ps if x["ev"] >= c_ and not x.get("overcap")])
+        row("longshots (fair < 20%)", [x for x in ps if (x.get("p_fair") or 1) < 0.2])
+        row("found 6h+ before start", [x for x in ps if (datetime.fromisoformat(x["start"]) - datetime.fromisoformat(x.get("alerted_at") or x["found"])).total_seconds() > 6 * 3600])
+        for lab, lo, hi in (("liquidity <$50", 0, 50), ("liquidity $50-200", 50, 200), ("liquidity $200-1000", 200, 1000), ("liquidity $1000+", 1000, 1e12)):
+            row(lab, [x for x in ps if x.get("size_usd") is not None and lo <= x["size_usd"] < hi])
+        for lab, lo, hi in (("stake <$6", 0, 6), ("stake $6-11", 6, 11), ("stake $11+", 11, 1e9)):
+            row(lab, [x for x in ps if x.get("stake_usd") is not None and lo <= x["stake_usd"] < hi])
+        for lab, lo, hi in (("close taken <=5 min before", 0, 5), ("close taken 5-12 min before", 5, 12), ("close taken 12+ min before", 12, 1e9)):
+            row(lab, [x for x in ps if x.get("close_min_before") is not None and lo <= x["close_min_before"] < hi])
+        for lab, lo, hi in (("news <15 min before play", 0, 15), ("news 15-60 min before", 15, 60), ("news 60+ min before", 60, 1e9)):
+            row(lab, [x for x in ps if x.get("news_min") is not None and lo <= x["news_min"] < hi])
+        row("no news on that game", [x for x in ps if x.get("news_min") is None])
+        for lab, lo, hi in (("book's price <2 min old", 0, 2), ("book's price 2-10 min old", 2, 10), ("book's price 10+ min old", 10, 1e9)):
+            row(lab, [x for x in ps if x.get("book_age_min") is not None and lo <= x["book_age_min"] < hi])
+        dvp = [x for x in ps if x.get("dv") and x["result"] in ("win", "loss")]
+        if dvp:
+            print(f"devig methods (consensus at the exact number): {len(dvp)} plays")
+            for m in ("power", "mult", "add", "shin"):
+                xs = [x for x in dvp if m in x["dv"]]
+                if len(xs) < 30:
+                    continue
+                br = sum((x["dv"][m][0] - (x["result"] == "win")) ** 2 for x in xs) / len(xs)
+                pk = [x for x in xs if x["dv"][m][0] * (1 + payout(x["odds"], x["book"], x["sport"])) - 1 >= 0.02]
+                roi = (sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in pk) / len(pk)) if pk else 0
+                print(f"  {m:6s} n{len(xs):5d} Brier {br:.4f} | 2%+ picks {len(pk):5d} ROI {roi:+.1%}")
+        ocp = [x for x in ps if x.get("overcap")]
+        if ocp:   # matching audit: 12%+ 'edges' are where a wrong game / side / line would show up
+            print(f"over-the-cap plays (matching audit), {len(ocp)}:")
+            for x in sorted(ocp, key=lambda y: y["start"])[-40:]:
+                print(f"  {x['start'][:10]} {x['sport']:6s} {x['book']:11s} {x['kind']:6s} {x['label'][:40]:40s} EV {x['ev']:+.0%} {x['result']}")
         # which closing line predicts results best? (Brier: lower = better), and does beating it mean winning?
         cvp = [x for x in ps if x["result"] in ("win", "loss") and x.get("cv")]
         if cvp:
