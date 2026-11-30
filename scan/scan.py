@@ -95,7 +95,7 @@ SHARP = "pinnacle"
 # No DraftKings (unfunded), Fanatics or Bovada.
 # Kalshi and Polymarket come from their free feeds every minute, so they don't take paid slots.
 # DraftKings was log-only (Nov 24): dropped for Circa. The log-only switch stays for any future test book.
-LOG_ONLY_BOOKS = {"draftkings"}
+LOG_ONLY_BOOKS = {"draftkings", "hardrockbet"}
 NOFUNDS = {}   # book -> ISO time its 'no funds' pause ends (a No funds tap pauses that book until 7 AM next day)
 
 
@@ -123,7 +123,7 @@ def load_nofunds():
         pass
 BOOKS = ["pinnacle", "circasports", "novig", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag", "williamhill_us",
          "espnbet"]
-BET_BOOKS = {"draftkings", "novig", "prophetx", "kalshi", "polymarket", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag",
+BET_BOOKS = {"hardrockbet", "draftkings", "novig", "prophetx", "kalshi", "polymarket", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag",
              "williamhill_us", "espnbet"}
 # Circa: as sharp as Pinnacle in football and first to move (Nov 17-23 study) -> 3x; in basketball it adds nothing the
 # blend doesn't already have (Nov 23-24 backtests) -> 1x. Other sports: 1x until the live test says otherwise.
@@ -135,7 +135,9 @@ def books_for(sport):
     open to US bettors) takes Circa's slot, since Circa barely prices soccer."""
     if SPORTS.get(sport, {}).get("three_way"):
         return ["betfair_ex_eu" if b == "circasports" else b for b in BOOKS]
-    return BOOKS
+    # US sports (owner, Nov 30): Novig comes from its own live API, injected each cycle -- not the Odds API's copy,
+    # which is only as fresh as our last paid pull. Its slot goes to Hard Rock (2nd-slowest book on steam).
+    return ["hardrockbet" if b == "novig" else b for b in BOOKS]
 WEIGHTS = {"betfair_ex_eu": 3.0, "pinnacle": 3.0, "circasports": 1.0, "novig": 2.0, "prophetx": 2.0, "kalshi": 2.0, "polymarket": 2.0}
 # pregame taker fees, checked on real slips (see nhl-model model_config.json exchange_fees)
 FEES = {"kalshi": ("parabolic", 0.07), "polymarket": ("parabolic", 0.07), "prophetx": ("winnings", 0.02)}
@@ -1001,7 +1003,7 @@ def merge_alt_views(S, now=None, alt_newer=False):
                 g["views"][kind] = cur + [v for v in vs if (v[0], v[2]) not in have]
 
 
-ALT_PULL_BOOKS = [b for b in BOOKS if b != "espnbet"] + ["draftkings"]   # DK's ladder as a fair-line input (10 books = same cost)
+ALT_PULL_BOOKS = [("hardrockbet" if b == "novig" else b) for b in BOOKS if b != "espnbet"] + ["draftkings"]   # DK's ladder as a fair-line input (10 books = same cost)
 ALT_COVER = {}   # (sport, kind, book) -> [pulls with a ladder, numbers priced]
 
 
@@ -1945,6 +1947,26 @@ def exchange_views(games, quotes_, now):
             continue
         ev_ = g.setdefault("exviews", {}).setdefault(kind, {})
         ev_[f"{bk}|{line}"] = [bk, WEIGHTS.get(bk, 2.0), line, round(v["a"] / (v["a"] + v["b"]), 5), t]
+
+
+def novig_live_views(sport, games, quotes_):
+    """Novig's own live two-sided prices replace any Novig view in the fair line (US sports): every line it lists."""
+    if SPORTS[sport].get("three_way"):
+        return 0
+    by = {}
+    for x in quotes_:
+        if x["book"] == "novig" and x["side"] in ("a", "b"):
+            by.setdefault((x["gid"], x["kind"], x["line"]), {})[x["side"]] = x["prob"]
+    n = 0
+    for (gid, kind, line), v in by.items():
+        g = games.get(gid)
+        if not g or "a" not in v or "b" not in v or not 0.8 < v["a"] + v["b"] < 1.25:
+            continue
+        vs = g.setdefault("views", {}).setdefault(kind, [])
+        vs[:] = [x for x in vs if not (x[0] == "novig" and x[2] == line)] + [["novig", WEIGHTS["novig"], line,
+                                                                              round(v["a"] / (v["a"] + v["b"]), 5)]]
+        n += 1
+    return n
 
 
 def ml_mid(quotes_, gid):
@@ -3824,6 +3846,7 @@ def watch(minutes, sports):
             exchange_mids(S["games"], q, now)
             try:
                 exchange_views(S["games"], q, now)
+                novig_live_views(s, S["games"], q)
             except Exception:  # noqa: BLE001
                 pass
             note_disagreements(s, q)
