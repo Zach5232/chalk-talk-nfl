@@ -1111,8 +1111,10 @@ def pull_alts(sport, S, now, st):
         cost += c
         charge(st, now, c)
         rows = alt_rows(r.json(), three_way=soc)
-        if not any(x["book"] == SHARP for v in rows.values() for x in v):
-            continue          # no Pinnacle alternates: nothing trustworthy to price against
+        if not any(x["book"] == SHARP for v in rows.values() for x in v) and soc:
+            continue          # soccer: no Pinnacle alternates, nothing to price against (US sports: other ladders still count)
+        if not any(len([x for x in v]) for v in rows.values()):
+            continue
         alt_coverage(sport, rows)
         if not soc:
             try:
