@@ -471,6 +471,33 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
     """The live rule, then (paper test, owner Nov 30: 'we rely too much on Pinnacle') a Pinnacle-light check: every book
     weighted 1x, Pinnacle included, and no Pinnacle-alone veto. Plays only that version finds are logged as tests."""
     p = _evaluate(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
+    if allow_test and kind in ("spread", "total", "tt_home", "tt_away") and side != "d":
+        try:
+            av = alt_variants(sport, kind, (g.get("views") or {}).get(kind) or [], line, side, book)
+        except Exception:  # noqa: BLE001
+            av = {}
+        if av:
+            if p is not None:
+                p["av"] = av
+            else:   # a play only some weighting/method combination finds (2+ books): logged as its own test
+                pay = payout(odds, book, sport)
+                hits = {k: v for k, v in av.items() if v[1] >= 2 and AV_BAR <= v[0] * (pay + 1) - 1 <= MAX_EV}
+                hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
+                if hits and hrs * 60 >= START_BUFFER_MIN and not (kind == "spread" and line == 0 and SPORTS[sport].get("three_way")):
+                    k0 = "i_equal" if "i_equal" in hits else sorted(hits)[0]
+                    pe = hits[k0][0]
+                    ev = pe * (pay + 1) - 1
+                    views = (g.get("views") or {}).get(kind) or []
+                    pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
+                    stake = min(ev / pay * KELLY, MAX_STAKE)
+                    return dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds),
+                                label=label(g, kind, side, line), p_fair=pe, fair_odds=american(pe), ev=round(ev, 4),
+                                ev_pin=None, stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL),
+                                to_win=round(bet_size(stake * BANKROLL) * pay, 2), good_to=american(pe / (1 + AV_BAR)),
+                                bar=AV_BAR, price_prob=round(price_prob if price_prob is not None else prob(odds), 4),
+                                off_main=round(abs(line - pin[0]), 1) if (pin and line is not None) else 0.0,
+                                pin_exact=any(abs(l0 - line) < 1e-9 for l0 in pin) if pin else None,
+                                test=True, avar=True, av=av)
     if p is not None or not allow_test or side == "d":
         return p
     try:
@@ -504,6 +531,57 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
 
 
 NOPIN_BAR = 0.02
+AV_BAR = 0.02
+AV_INTERP_GAP = 4.0     # a book's two priced numbers around the target may be at most this far apart to interpolate
+AV_FORMULA_MAX = 3.0    # formula fallback: from a book's nearest priced number, at most this far
+AV_WEIGHTS = {
+    "pin3": lambda bk, w: w,                                                        # today's weights
+    "equal": lambda bk, w: 1.0,
+    "exch2": lambda bk, w: 2.0 if bk in EXCHANGES else 1.0,
+    "nopin": lambda bk, w: 0.0 if bk == SHARP else 1.0,
+    "books": lambda bk, w: 0.0 if (bk in EXCHANGES or bk in (SHARP, "circasports")) else 1.0,
+    "sharp2": lambda bk, w: 2.0 if bk in (SHARP, "circasports", "novig", "betonlineag") else 1.0,
+}
+
+
+def alt_variants(sport, kind, views, line, side, without):
+    """Fair chance for this side at `line` under every weighting x method, each with how many books it used:
+    'x' = only books that price this exact number; 'i' = exact or interpolated between two numbers the book prices;
+    'f' = 'i' plus the formula from the book's nearest priced number. {name: [p, n_books]}"""
+    if line is None or side not in ("a", "b"):
+        return {}
+    lad = {}
+    for bk, w, l0, q in views:
+        if bk == without or l0 is None or isinstance(q, list):
+            continue
+        lad.setdefault(bk, [w, {}])[1][l0] = q
+    est = {"x": {}, "i": {}, "f": {}}
+    for bk, (w, pts) in lad.items():
+        if line in pts:
+            for m in est:
+                est[m][bk] = (w, pts[line])
+            continue
+        lo = [l0 for l0 in pts if l0 < line]
+        hi = [l0 for l0 in pts if l0 > line]
+        if lo and hi and min(hi) - max(lo) <= AV_INTERP_GAP:
+            l1, l2 = max(lo), min(hi)
+            z1 = N.inv_cdf(min(max(pts[l1], 1e-4), 1 - 1e-4))
+            z2 = N.inv_cdf(min(max(pts[l2], 1e-4), 1 - 1e-4))
+            q = N.cdf(z1 + (z2 - z1) * (line - l1) / (l2 - l1))
+            est["i"][bk] = est["f"][bk] = (w, q)
+            continue
+        near = min(pts, key=lambda l0: abs(l0 - line))
+        if abs(near - line) <= AV_FORMULA_MAX:
+            est["f"][bk] = (w, mover(sport, kind, near, pts[near])(line))
+    out = {}
+    for m, by in est.items():
+        for wn, wf in AV_WEIGHTS.items():
+            use = [(wf(bk, w), q) for bk, (w, q) in by.items() if wf(bk, w) > 0]
+            if not use:
+                continue
+            pa = sum(w * q for w, q in use) / sum(w for w, _ in use)
+            out[f"{m}_{wn}"] = [round(pa if side == "a" else 1 - pa, 4), len(use)]
+    return out
 
 
 def _evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
@@ -682,7 +760,7 @@ def fs_recent(collection, field, since_iso):
 def play_id(p, event_id):
     line = "ml" if p["line"] is None else f"{p['line']:g}"
     return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{p['sport']}_{event_id}_{p['kind']}_{p['side']}_{line}_{p['book']}"
-                  + ("_nvl" if p.get("nvled") else "") + ("_npn" if p.get("nopin") else ""))
+                  + ("_nvl" if p.get("nvled") else "") + ("_npn" if p.get("nopin") else "") + ("_av" if p.get("avar") else ""))
 
 
 # ---------------- credits ----------------
@@ -921,6 +999,27 @@ def merge_alt_views(S, now=None, alt_newer=False):
                 g["views"][kind] = cur + [v for v in vs if (v[0], v[2]) not in have]
 
 
+ALT_PULL_BOOKS = [b for b in BOOKS if b != "espnbet"] + ["draftkings"]   # DK's ladder as a fair-line input (10 books = same cost)
+ALT_COVER = {}   # (sport, kind, book) -> [pulls with a ladder, numbers priced]
+
+
+def alt_coverage(sport, rows):
+    for kind, rs in rows.items():
+        per = {}
+        for r in rs:
+            per[r["book"]] = per.get(r["book"], 0) + 1
+        for bk, n in per.items():
+            a = ALT_COVER.setdefault((sport, kind, bk), [0, 0])
+            a[0] += 1; a[1] += n
+
+
+def alt_coverage_log(sport):
+    for kind in ("spread", "total", "tt_home", "tt_away"):
+        bits = [f"{bk} {a[1] / a[0]:.0f}/game" for (sp, k, bk), a in sorted(ALT_COVER.items()) if sp == sport and k == kind]
+        if bits:
+            log(f"[{sport}] alt ladders {kind} (numbers per game): " + ", ".join(bits))
+
+
 ALT_CHECK = {}   # (sport, kind, distance bucket) -> [n, sum |err|, sum err]; formula vs Pinnacle's own alternate prices
 ALT_SD_FIT = {}  # (sport, kind) -> [fitted sd per game]
 
@@ -1001,7 +1100,7 @@ def pull_alts(sport, S, now, st):
         if not can_spend(st, now, 4):
             break
         r = requests.get(f"{ODDS}/{g.get('okey') or okey}/events/{gid}/odds", timeout=30, params=dict(
-            apiKey=key, bookmakers=",".join(SOCCER_ALT_BOOKS if soc else BOOKS), oddsFormat="american",
+            apiKey=key, bookmakers=",".join(SOCCER_ALT_BOOKS if soc else ALT_PULL_BOOKS), oddsFormat="american",
             markets="spreads,alternate_spreads,alternate_totals,draw_no_bet" if soc else
             "alternate_spreads,alternate_totals" + (",team_totals,alternate_team_totals" if sport in TT_SPORTS else "")))
         S["alt_at"][gid] = now.isoformat()
@@ -1014,6 +1113,7 @@ def pull_alts(sport, S, now, st):
         rows = alt_rows(r.json(), three_way=soc)
         if not any(x["book"] == SHARP for v in rows.values() for x in v):
             continue          # no Pinnacle alternates: nothing trustworthy to price against
+        alt_coverage(sport, rows)
         if not soc:
             try:
                 alt_formula_check(sport, g, rows)
@@ -1042,6 +1142,7 @@ def pull_alts(sport, S, now, st):
     if n:
         log(f"[{sport}] alternate lines: {n} game(s), {cost} credits, {len(plays)} play(s)")
         alt_check_log(sport)
+        alt_coverage_log(sport)
     return plays
 
 
@@ -2661,7 +2762,7 @@ def record(found, seen, now):
     another line with 2%+ more EV) edits that same Discord message instead of posting again."""
     best = {}
     for gid, g, p, size in found:   # one play per game / market / side: the best EV across books and alt lines
-        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")), bool(p.get("nopin")),   # test plays never crowd out real ones,
+        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")), bool(p.get("nopin")), bool(p.get("avar")),   # test plays never crowd out real ones,
              p["book"] in LOG_ONLY_BOOKS or book_paused(p["book"], now))     # nor do log-only / out-of-funds books
         if k not in best or p["ev"] > best[k][2]["ev"]:
             best[k] = (gid, g, p, size)
@@ -5270,6 +5371,25 @@ def main():
             row(lab, [x for x in ps if lo <= x["ev"] < hi])
         for lab, lo, hi in (("found <1h out", 0, 1), ("found 1-3h out", 1, 3), ("found 3-6h out", 3, 6), ("found 6h+ out", 6, 999)):
             row(lab, [x for x in ps if lo <= hrs(x) < hi])
+        avp = [x for x in ps if x.get("av") and x["result"] in ("win", "loss")]
+        if avp:
+            print(f"weights x methods (x = exact numbers only, i = + interpolated, f = + formula): {len(avp)} plays carry them")
+            print("  version        all plays: Brier | its 2%+ picks: n  won  price-said  ROI | 2-3 books ROI | 4+ books ROI")
+            for k in sorted({k for x in avp for k in x["av"]}):
+                xs = [x for x in avp if k in x["av"]]
+                if len(xs) < 30:
+                    continue
+                br = sum((x["av"][k][0] - (x["result"] == "win")) ** 2 for x in xs) / len(xs)
+                def ev_(x):
+                    return x["av"][k][0] * (1 + payout(x["odds"], x["book"], x["sport"])) - 1
+                pk = [x for x in xs if x["av"][k][1] >= 2 and AV_BAR <= ev_(x) <= MAX_EV]
+                def roi(ys):
+                    return (sum((payout(y["odds"], y["book"], y["sport"]) if y["result"] == "win" else -1.0) for y in ys) / len(ys)) if ys else 0.0
+                few = [x for x in pk if x["av"][k][1] <= 3]
+                many = [x for x in pk if x["av"][k][1] >= 4]
+                imp = sum(1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x in pk)
+                print(f"  {k:12s} {len(xs):6d}  {br:.4f} | {len(pk):5d} {sum(x['result'] == 'win' for x in pk):5d} {imp:8.1f} {roi(pk):+6.1%}"
+                      f" | {len(few):4d} {roi(few):+6.1%} | {len(many):4d} {roi(many):+6.1%}")
         row("Pinnacle-light only (Pinnacle 1x, no veto)", [x for x in ps if x.get("nopin")])
         row("  Pinnacle-light: sportsbooks", [x for x in ps if x.get("nopin") and x["book"] not in EXCHANGES])
         row("  Pinnacle-light: exchanges", [x for x in ps if x.get("nopin") and x["book"] in EXCHANGES])
