@@ -473,7 +473,9 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
     p = _evaluate(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
     if allow_test and kind in ("spread", "total", "tt_home", "tt_away") and side != "d":
         try:
-            av = alt_variants(sport, kind, (g.get("views") or {}).get(kind) or [], line, side, book)
+            exv = [v[:4] for v in ((g.get("exviews") or {}).get(kind) or {}).values()
+                   if (now - datetime.fromisoformat(v[4])).total_seconds() <= EXVIEW_MAX_MIN * 60]
+            av = alt_variants(sport, kind, (g.get("views") or {}).get(kind) or [], line, side, book, exv)
         except Exception:  # noqa: BLE001
             av = {}
         if av:
@@ -544,14 +546,14 @@ AV_WEIGHTS = {
 }
 
 
-def alt_variants(sport, kind, views, line, side, without):
+def alt_variants(sport, kind, views, line, side, without, exviews=None):
     """Fair chance for this side at `line` under every weighting x method, each with how many books it used:
     'x' = only books that price this exact number; 'i' = exact or interpolated between two numbers the book prices;
     'f' = 'i' plus the formula from the book's nearest priced number. {name: [p, n_books]}"""
     if line is None or side not in ("a", "b"):
         return {}
     lad = {}
-    for bk, w, l0, q in views:
+    for bk, w, l0, q in list(views) + list(exviews or []):   # exchanges' own live ladders override their feed copy
         if bk == without or l0 is None or isinstance(q, list):
             continue
         lad.setdefault(bk, [w, {}])[1][l0] = q
@@ -1924,6 +1926,25 @@ def exchange_quotes(sport, games, ml_only=False):
         res = [q for q in res if q["kind"] == "h2h"]
     allowed = {{"h2h": "h2h", "spreads": "spread", "totals": "total"}[m] for m in SPORTS[sport].get("markets", "h2h,spreads,totals").split(",")}
     return [q for q in res if q["kind"] in allowed]   # only the markets this sport prices
+
+
+EXVIEW_MAX_MIN = 10
+
+
+def exchange_views(games, quotes_, now):
+    """Novig / Kalshi / Polymarket / ProphetX two-sided prices (every line they list, alternates included) as
+    fair-line inputs for the weighting tests only -- the live rule is unchanged. Each venue's mid = a / (a + b)."""
+    by = {}
+    for x in quotes_:
+        if x["side"] in ("a", "b") and x["kind"] != "h2h":
+            by.setdefault((x["gid"], x["book"], x["kind"], x["line"]), {})[x["side"]] = x["prob"]
+    t = now.isoformat()
+    for (gid, bk, kind, line), v in by.items():
+        g = games.get(gid)
+        if not g or "a" not in v or "b" not in v or not 0.8 < v["a"] + v["b"] < 1.25:
+            continue
+        ev_ = g.setdefault("exviews", {}).setdefault(kind, {})
+        ev_[f"{bk}|{line}"] = [bk, WEIGHTS.get(bk, 2.0), line, round(v["a"] / (v["a"] + v["b"]), 5), t]
 
 
 def ml_mid(quotes_, gid):
@@ -3801,6 +3822,10 @@ def watch(minutes, sports):
             q = exchange_quotes(s, S["games"], ml_only=not full) if upcoming else []
             n_quotes += len(q)
             exchange_mids(S["games"], q, now)
+            try:
+                exchange_views(S["games"], q, now)
+            except Exception:  # noqa: BLE001
+                pass
             note_disagreements(s, q)
             # line moves since the last pull
             moved = []
