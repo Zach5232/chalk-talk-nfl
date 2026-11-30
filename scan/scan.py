@@ -136,7 +136,7 @@ def books_for(sport):
     if SPORTS.get(sport, {}).get("three_way"):
         return ["betfair_ex_eu" if b == "circasports" else b for b in BOOKS]
     # US sports (owner, Nov 30): Novig comes from its own live API, injected each cycle -- not the Odds API's copy,
-    # which is only as fresh as our last paid pull. Its slot goes to Hard Rock (2nd-slowest book on steam).
+    # which is only as fresh as our last paid pull. Its slot goes to Hard Rock: a data source only, never bet.
     return ["hardrockbet" if b == "novig" else b for b in BOOKS]
 WEIGHTS = {"betfair_ex_eu": 3.0, "pinnacle": 3.0, "circasports": 1.0, "novig": 2.0, "prophetx": 2.0, "kalshi": 2.0, "polymarket": 2.0}
 # pregame taker fees, checked on real slips (see nhl-model model_config.json exchange_fees)
@@ -177,9 +177,9 @@ SWEEP_GAP_MIN = int(os.environ.get("SWEEP_GAP_MIN", "30"))   # re-pull sportsboo
 SWEEP_WITHIN_H = 6                                             # ... i.e. start within this many hours
 EMPTY_RETRY_MIN = 90       # a sport with no known upcoming games re-pulls this often (an empty pull can be a glitch)
 MIN_PULL_GAP_MIN = 15
-STEAM_MOVE = 0.015          # Novig moves first most often (owner, Nov 30): its mid moving this much in a minute = steam ...
-STEAM_PULL_GAP_MIN = 3      # ... -> re-price the sportsbooks within minutes, before the slow ones (BetRivers, FanDuel) follow
-STEAM_TAG_MIN = 6           # plays found this soon after a Novig move are tagged (paper test: chase vs. adverse selection)
+STEAM_MOVE = 0.015          # an exchange's two-sided mid moving this much in a minute = a line move (logged; who leads is measured, not assumed)
+STEAM_PULL_GAP_MIN = 5      # ... -> re-price the sportsbooks within minutes (paper test: are any books still behind?)
+STEAM_TAG_MIN = 6           # plays found this soon after an exchange move are tagged (paper test)
 CLOSE_WINDOW_MIN = 12       # closing-line pull this close to the start (and any later pre-game pull updates it)
 START_BUFFER_MIN = 3       # no plays this close to (or after) the start: prices turn live and the fair line is pregame
 
@@ -764,7 +764,7 @@ def fs_recent(collection, field, since_iso):
 def play_id(p, event_id):
     line = "ml" if p["line"] is None else f"{p['line']:g}"
     return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{p['sport']}_{event_id}_{p['kind']}_{p['side']}_{line}_{p['book']}"
-                  + ("_nvl" if p.get("nvled") else "") + ("_npn" if p.get("nopin") else "") + ("_av" if p.get("avar") else ""))
+                  + (f"_vl{p['led_by'][:2]}" if p.get("vled") else "") + ("_npn" if p.get("nopin") else "") + ("_av" if p.get("avar") else ""))
 
 
 # ---------------- credits ----------------
@@ -2807,7 +2807,7 @@ def record(found, seen, now):
     another line with 2%+ more EV) edits that same Discord message instead of posting again."""
     best = {}
     for gid, g, p, size in found:   # one play per game / market / side: the best EV across books and alt lines
-        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")), bool(p.get("nopin")), bool(p.get("avar")),   # test plays never crowd out real ones,
+        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), str(p.get("led_by") or ""), bool(p.get("nopin")), bool(p.get("avar")),   # test plays never crowd out real ones,
              p["book"] in LOG_ONLY_BOOKS or book_paused(p["book"], now))     # nor do log-only / out-of-funds books
         if k not in best or p["ev"] > best[k][2]["ev"]:
             best[k] = (gid, g, p, size)
@@ -3689,37 +3689,158 @@ WATCHDOG_STALE_MIN = 20
 NOVIG_LED_MIN_EV = 0.02
 
 
-def novig_led(sport, S, steam, now):
-    """After Novig moves, every sportsbook price on that game vs Novig's new two-sided mid. Logged as test plays only."""
+MOVE_FOLLOW_MIN = 10   # did the other venues follow within this many minutes?
+MOVES_SAVE_MAX = 2000  # saved moves per day per run (database write budget)
+MOVE_GAP_MIN = 10      # one logged move per venue / market / line per this many minutes
+
+
+def venue_moves(sport, S, q, now):
+    """Every exchange's two-sided mid per market / line, minute to minute. A move of STEAM_MOVE+ is logged with what
+    every other venue and the fair line showed at that moment; 10 minutes later, which venues followed; at the close,
+    whether the closing line went the same way. Returns the games that moved."""
+    by = {}
+    for x in q:
+        if x["side"] in ("a", "b") and x["book"] in EXCHANGES:
+            by.setdefault((x["book"], x["gid"], x["kind"], x["line"]), {})[x["side"]] = x["prob"]
+    mids = {k: v["a"] / (v["a"] + v["b"]) for k, v in by.items() if "a" in v and "b" in v and 0.8 < v["a"] + v["b"] < 1.25}
+    prev = S.setdefault("vmid", {})
+    last = S.setdefault("vmove_at", {})
+    pend = S.setdefault("moves", [])
+    moved = set()
+    for k, m in mids.items():
+        if k in prev and abs(m - prev[k]) >= STEAM_MOVE:
+            venue, gid, kind, line = k
+            moved.add(gid)
+            S.setdefault("vled", {}).setdefault((gid, kind, line), {})[venue] = m
+            t0 = last.get(k)
+            if t0 and (now - datetime.fromisoformat(t0)).total_seconds() < MOVE_GAP_MIN * 60:
+                continue
+            last[k] = now.isoformat()
+            g = S["games"].get(gid) or {}
+            views = (g.get("views") or {}).get(kind) or []
+            pend.append(dict(sport=sport, venue=venue, gid=gid, kind=kind, line=line, frm=round(prev[k], 4), to=round(m, 4),
+                             t=now.isoformat(), start=g.get("start"),
+                             cons=_r4(fair_side(sport, kind, views, line, "a", without=venue)) if views else None,
+                             pin=_r4(fair_side(sport, kind, views, line, "a", only=SHARP)) if views else None,
+                             snap={o[0]: round(v, 4) for o, v in mids.items() if o[1:] == k[1:] and o[0] != venue}))
+    prev.update(mids)
+    for ev in pend:   # 10 minutes on: which other venues moved the same way (0.5%+)?
+        if "fol" not in ev and (now - datetime.fromisoformat(ev["t"])).total_seconds() >= MOVE_FOLLOW_MIN * 60:
+            d = 1 if ev["to"] > ev["frm"] else -1
+            ev["fol"] = {o: int((mids.get((o, ev["gid"], ev["kind"], ev["line"]), v) - v) * d >= 0.005)
+                         for o, v in ev["snap"].items()}
+    return moved
+
+
+def _r4(x):
+    return round(x, 4) if x is not None else None
+
+
+def book_moves(sport, S, old_games, now):
+    """At each paid pull: every sportsbook / Pinnacle price that moved 1.5%+ since the previous pull, with whether
+    each exchange had already moved the same way in that window (who was first, at pull resolution)."""
+    snap_prev = S.get("vmid_pull") or {}
+    pend = S.setdefault("moves", [])
+    for gid, g in S["games"].items():
+        og = (old_games or {}).get(gid)
+        if not og:
+            continue
+        for kind, vs in (g.get("views") or {}).items():
+            old = {(v[0], v[2]): v[3] for v in ((og.get("views") or {}).get(kind) or []) if not isinstance(v[3], list)}
+            for v in vs:
+                bk, line, q_ = v[0], v[2], v[3]
+                if bk in EXCHANGES or isinstance(q_, list) or (bk, line) not in old:
+                    continue
+                if abs(q_ - old[(bk, line)]) < STEAM_MOVE:
+                    continue
+                d = 1 if q_ > old[(bk, line)] else -1
+                exb = {}
+                for (o, g2, k2, l2), m in (S.get("vmid") or {}).items():
+                    if g2 == gid and k2 == kind and l2 == line and (o, g2, k2, l2) in snap_prev:
+                        exb[o] = int((m - snap_prev[(o, g2, k2, l2)]) * d >= 0.005)
+                pend.append(dict(sport=sport, venue=bk, gid=gid, kind=kind, line=line, frm=round(old[(bk, line)], 4),
+                                 to=round(q_, 4), t=now.isoformat(), start=g.get("start"), ex_before=exb, book_move=True))
+    S["vmid_pull"] = dict(S.get("vmid") or {})
+
+
+def resolve_moves(sport, S, now):
+    """Games inside the closing window: each logged move gets the closing line at its number (consensus and equal
+    weights) and is saved to scan_moves. Moves on games that started unresolved are dropped."""
+    keep = []
+    for ev in S.get("moves", []):
+        if ev["sport"] != sport:
+            keep.append(ev)
+            continue
+        st_ = ev.get("start")
+        if not st_:
+            continue
+        mins = (datetime.fromisoformat(st_) - now).total_seconds() / 60
+        if mins < 0:
+            continue
+        if mins > CLOSE_WINDOW_MIN:
+            keep.append(ev)
+            continue
+        g = S["games"].get(ev["gid"]) or {}
+        views = (g.get("views") or {}).get(ev["kind"]) or []
+        if not views:
+            continue
+        ev["close"] = _r4(fair_side(sport, ev["kind"], views, ev["line"], "a"))
+        ev["close_eq"] = _r4(_fair_w(sport, ev["kind"], views, ev["line"], "a", None, lambda bk, w: 1.0))
+        ev["close_at"] = now.isoformat()
+        day = now.astimezone(ET).strftime("%Y-%m-%d")
+        cnt = S.setdefault("moves_saved", {})
+        if cnt.get(day, 0) >= MOVES_SAVE_MAX:   # database write budget
+            continue
+        cnt[day] = cnt.get(day, 0) + 1
+        try:
+            fs_set(f"scan_moves/{ev['sport']}_{ev['gid']}_{ev['kind']}_{ev['line']}_{ev['venue']}_{ev['t'][:16]}".replace(":", "-"),
+                   {k: v for k, v in ev.items() if k != "snap"} | {"others": sorted(ev.get("snap", {}))})
+        except Exception:  # noqa: BLE001
+            pass
+    S["moves"] = keep
+
+
+def venue_led(sport, S, steam, now):
+    """After an exchange moves, every sportsbook price on that game vs that exchange's new two-sided mid (each venue
+    that moved, separately). Logged as test plays only -- the test of 'is that venue ahead of the books'."""
     out = []
+    led = S.get("vled") or {}   # (gid, kind, line) -> [(venue, new mid)]
     for (gid, kind, side, line, book), odds in (BOOK_Q.get(sport) or {}).items():
         if gid not in steam or book in EXCHANGES or side not in ("a", "b"):
             continue
         g = S["games"].get(gid)
-        m = (S.get("nv_mid") or {}).get((gid, kind, line))
+        for venue, m in led.get((gid, kind, line), {}).items():
+            p_ = _led_play(sport, g, gid, kind, side, line, book, odds, venue, m, now)
+            if p_:
+                out.append(p_)
+    if out:
+        log(f"[{sport}] venue-led: {len(out)} sportsbook price(s) behind an exchange move")
+    S["vled"] = {}
+    return out
+
+
+def _led_play(sport, g, gid, kind, side, line, book, odds, venue, m, now):
+    if True:
         if not g or m is None:
-            continue
+            return None
         hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
         if hrs * 60 < START_BUFFER_MIN:
-            continue
+            return None
         pa = m if side == "a" else 1 - m
         pay = payout(odds, book, sport)
         ev = pa * (pay + 1) - 1
         if not NOVIG_LED_MIN_EV <= ev <= MAX_EV:
-            continue
+            return None
         views = (g.get("views") or {}).get(kind) or []
         pp = fair_side(sport, kind, views, line, side, only=SHARP) if views else None
         stake = min(ev / pay * KELLY, MAX_STAKE)
-        out.append((gid, g, dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds),
+        return (gid, g, dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds),
                                  label=label(g, kind, side, line), p_fair=round(pa, 4), fair_odds=american(pa),
                                  ev=round(ev, 4), ev_pin=round(pp * (pay + 1) - 1, 4) if pp is not None else None,
                                  stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL),
                                  to_win=round(bet_size(stake * BANKROLL) * pay, 2), good_to=american(pa / (1 + NOVIG_LED_MIN_EV)),
                                  bar=NOVIG_LED_MIN_EV, price_prob=round(prob(odds), 4), off_main=0.0,
-                                 test=True, nvled=True, steam=True), None))
-    if out:
-        log(f"[{sport}] novig-led: {len(out)} sportsbook price(s) behind Novig's move")
-    return out
+                                 test=True, vled=True, led_by=venue, steam=True), None)
 
 
 def watchdog():
@@ -3861,21 +3982,17 @@ def watch(minutes, sports):
                     moved.append(gid)
             if moved:
                 reasons.append(f"exchanges moved on {len(moved)} game(s)")
-            # Novig steam: its own two-sided mid per market, minute to minute
-            nvq = {}
-            for x in q:
-                if x["book"] == "novig" and x["side"] in ("a", "b"):
-                    nvq.setdefault((x["gid"], x["kind"], x["line"]), {})[x["side"]] = x["prob"]
-            nvm = {k: (v["a"] + 1 - v["b"]) / 2 for k, v in nvq.items() if "a" in v and "b" in v}
-            prev_nv = S.setdefault("nv_mid", {})
-            steam = {k[0] for k, m in nvm.items() if k in prev_nv and abs(m - prev_nv[k]) >= STEAM_MOVE}
-            prev_nv.update(nvm)
+            # line moves at EVERY exchange (owner, Nov 30: no venue assumed sharpest or fastest -- the data decides)
+            try:
+                steam = venue_moves(s, S, q, now)
+            except Exception as e:  # noqa: BLE001
+                log(f"[{s}] venue moves: {type(e).__name__}: {str(e)[:80]}")
+                steam = set()
             st_at = S.setdefault("steam_at", {})
             for gid in steam:
                 st_at[gid] = now.isoformat()
             if steam:
-                reasons.append(f"Novig steam on {len(steam)} game(s)")
-                S["steam_n"] = S.get("steam_n", 0) + 1
+                reasons.append(f"exchange line move on {len(steam)} game(s)")
             cur = injury_snapshot(s)
             news = injury_news(S["inj"], cur, upcoming)
             if cur is not None and not news:
@@ -3917,6 +4034,7 @@ def watch(minutes, sports):
             if reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons
                             or (news and age_min >= NEWS_PULL_GAP_MIN)
                             or (steam and age_min >= STEAM_PULL_GAP_MIN)):
+                old_games = S["games"]
                 games, plays = pull(s, now, st, ", ".join(reasons))
                 if games is not None:
                     S["games"], S["pulled"], S["mids"] = games, now.isoformat(), {}
@@ -3939,11 +4057,16 @@ def watch(minutes, sports):
                     n_quotes += len(q)
                     close_lines(s, S["games"], list(seen.values()), now)
                     save_fair(s, S["games"], S["pulled"], S["mids"])
-                    if steam:   # Novig-led test: sportsbook prices vs Novig's NEW price (the leader), not the lagging blend
+                    if steam:   # venue-led test: sportsbook prices vs the NEW price of whichever exchange just moved
                         try:
-                            found += novig_led(s, S, steam, now)
+                            found += venue_led(s, S, steam, now)
                         except Exception as e:  # noqa: BLE001
-                            log(f"[{s}] novig-led: {type(e).__name__}: {str(e)[:80]}")
+                            log(f"[{s}] venue-led: {type(e).__name__}: {str(e)[:80]}")
+                    try:   # sportsbook / Pinnacle moves since the last pull (who moved, and had the exchanges already?)
+                        book_moves(s, S, old_games, now)
+                        resolve_moves(s, S, now)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[{s}] move log: {type(e).__name__}: {str(e)[:80]}")
             if s in ALT_SPORTS and upcoming:
                 try:
                     found += pull_alts(s, S, now, st)
@@ -5017,7 +5140,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["movesreport", "gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -5341,6 +5464,28 @@ def main():
                 extra = f" | {len(pk):5d}  {w:5d}  {imp:7.1f}  {roi:+.1%}"
             print(f"  {v:9s} {len(ys):5d}  {br:.4f}  {ll:.4f}{extra}")
         return
+    if a.mode == "movesreport":   # who moves first, and whose moves the close agrees with -- from our own data
+        now = datetime.now(timezone.utc)
+        mv = fs_recent("scan_moves", "t", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 3))).isoformat())
+        print(f"line moves logged: {len(mv)}")
+        print("  venue            moves  close went that way  avg share of move kept  | others followed in 10 min / exchanges moved first")
+        for v_ in sorted({x["venue"] for x in mv}):
+            xs = [x for x in mv if x["venue"] == v_ and x.get("close") is not None and x["to"] != x["frm"]]
+            if not xs:
+                continue
+            same = [x for x in xs if (x["close"] - x["frm"]) * (x["to"] - x["frm"]) > 0]
+            kept = sorted(max(-1, min(2, (x["close"] - x["frm"]) / (x["to"] - x["frm"]))) for x in xs)
+            fol, exb = {}, {}
+            for x in xs:
+                for o, f in (x.get("fol") or {}).items():
+                    fol.setdefault(o, []).append(f)
+                for o, f in (x.get("ex_before") or {}).items():
+                    exb.setdefault(o, []).append(f)
+            tail = " ".join(f"{o} {sum(f) / len(f):.0%}(n{len(f)})" for o, f in sorted(fol.items()))
+            tail2 = " ".join(f"{o} {sum(f) / len(f):.0%}(n{len(f)})" for o, f in sorted(exb.items()))
+            print(f"  {v_:16s} {len(xs):5d}  {len(same) / len(xs):6.0%}            {kept[len(kept) // 2]:+.2f} median"
+                  f"  | {tail}{(' / before: ' + tail2) if tail2 else ''}")
+        return
     if a.mode == "gradenow":   # grade finished games now (2 h after start, finals only), then the paper report
         os.environ["SCAN_GRADE_AFTER_H"] = "2"
         grade()
@@ -5444,9 +5589,11 @@ def main():
         row("  Pinnacle-light: sportsbooks", [x for x in ps if x.get("nopin") and x["book"] not in EXCHANGES])
         row("  Pinnacle-light: exchanges", [x for x in ps if x.get("nopin") and x["book"] in EXCHANGES])
         row("  Pinnacle-light: Pinnacle itself disagreed", [x for x in ps if x.get("nopin") and (x.get("ev_pin") or 0) < 0])
-        row("Novig-led (book vs Novig's new price)", [x for x in ps if x.get("nvled")])
-        for bk in sorted({x["book"] for x in ps if x.get("nvled")}):
-            row(f"  Novig-led @ {bk}", [x for x in ps if x.get("nvled") and x["book"] == bk])
+        row("venue-led (book vs a moved exchange)", [x for x in ps if x.get("vled")])
+        for v_ in sorted({x.get("led_by") for x in ps if x.get("vled")}):
+            row(f"  led by {v_}", [x for x in ps if x.get("vled") and x.get("led_by") == v_])
+        for bk in sorted({x["book"] for x in ps if x.get("vled")}):
+            row(f"  venue-led @ {bk}", [x for x in ps if x.get("vled") and x["book"] == bk])
         def fair_age(x):
             try:
                 return (datetime.fromisoformat(x.get("alerted_at") or x["found"]) - datetime.fromisoformat(x["fair_at"])).total_seconds() / 60
@@ -5466,8 +5613,8 @@ def main():
             row(f"{sp} main line", [x for x in ps if x["sport"] == sp and x["kind"] != "h2h" and (x.get("off_main") or 0) < 0.25])
             row(f"{sp} alt lines", [x for x in ps if x["sport"] == sp and x["kind"] != "h2h" and (x.get("off_main") or 0) >= 0.25])
             row(f"  {sp} alts @ novig", [x for x in ps if x["sport"] == sp and x["book"] == "novig" and (x.get("off_main") or 0) >= 0.25])
-        row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
-        row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
+        row("after an exchange move: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
+        row("after an exchange move: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
         row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
         for bk in ("betrivers", "fanduel", "betmgm", "ballybet", "williamhill_us", "betonlineag"):
             row(f"  steam @ {bk}", [x for x in ps if x.get("steam") and x["book"] == bk])
