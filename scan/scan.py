@@ -844,15 +844,41 @@ def alt_rows(event, three_way=False):
     return out
 
 
-def merge_alt_views(S):
-    """Put saved alternate-line views back into the games (a main pull replaces the game list)."""
+ALT_VIEW_MAX_MIN = 30   # saved alternate prices older than this are dropped from the fair line (not reused for hours)
+
+
+def _pin_main(g, kind):
+    return next((v[2] for v in ((g.get("views") or {}).get(kind) or []) if v[0] == SHARP), None)
+
+
+def merge_alt_views(S, now=None, alt_newer=False):
+    """Put saved alternate-line views back into the games (a main pull replaces the game list). Fixed Nov 30 (owner
+    spotted stale-vs-stale): saved alternates no longer overwrite a FRESHER main-pull price at the same number, are
+    dropped once they're ALT_VIEW_MAX_MIN old, and are dropped (and the game re-priced) as soon as Pinnacle's main line
+    has moved since they were pulled -- before, an hour-old Pinnacle alternate at the new main number replaced the
+    fresh one right after every line move."""
+    meta = S.get("alt_meta") or {}
     for gid, kinds in S.get("alt_views", {}).items():
         g = S["games"].get(gid)
         if not g:
             continue
-        for kind, vs in kinds.items():   # a book's own alternate price replaces anything derived for that number
-            new = {(v[0], v[2]) for v in vs}
-            g.setdefault("views", {})[kind] = [v for v in g["views"].get(kind, []) if (v[0], v[2]) not in new] + list(vs)
+        m = meta.get(gid) or {}
+        if now is not None and m.get("at") and (now - datetime.fromisoformat(m["at"])).total_seconds() > ALT_VIEW_MAX_MIN * 60:
+            continue
+        if m.get("at"):
+            g["alt_at"] = m["at"]
+        for kind, vs in kinds.items():
+            if not alt_newer and kind in (m.get("main") or {}) and _pin_main(g, kind) is not None \
+                    and _pin_main(g, kind) != m["main"][kind]:
+                S.setdefault("alt_force", set()).add(gid)   # Pinnacle moved since: these alternates are stale -- re-price
+                continue
+            cur = g.setdefault("views", {}).get(kind, [])
+            if alt_newer:   # just pulled: the alternates are the newest prices
+                new = {(v[0], v[2]) for v in vs}
+                g["views"][kind] = [v for v in cur if (v[0], v[2]) not in new] + list(vs)
+            else:           # a main pull is newer: its prices win at any number both have
+                have = {(v[0], v[2]) for v in cur}
+                g["views"][kind] = cur + [v for v in vs if (v[0], v[2]) not in have]
 
 
 def pull_alts(sport, S, now, st):
@@ -898,7 +924,9 @@ def pull_alts(sport, S, now, st):
             continue          # no Pinnacle alternates: nothing trustworthy to price against
         n += 1
         S["alt_views"][gid] = {k: fair_views(sport, k, v) for k, v in rows.items() if v}
-        merge_alt_views({"games": {gid: g}, "alt_views": {gid: S["alt_views"][gid]}})
+        S.setdefault("alt_meta", {})[gid] = {"at": now.isoformat(),
+                                             "main": {k: _pin_main(g, k) for k in ("spread", "total") if _pin_main(g, k) is not None}}
+        merge_alt_views({"games": {gid: g}, "alt_views": {gid: S["alt_views"][gid]}}, alt_newer=True)
         aq = ALT_Q.setdefault(sport, {})
         for k_ in [k_ for k_ in aq if k_[0] == gid]:
             del aq[k_]
@@ -2560,6 +2588,8 @@ def record(found, seen, now):
         try:
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
             base["bv"] = book_views(p["sport"], g, p["kind"], p["side"], p["line"])
+            if g.get("alt_at") and p.get("off_main"):
+                base["alt_age_min"] = round((now - datetime.fromisoformat(g["alt_at"])).total_seconds() / 60, 1)
             pu = ((g.get("upd") or {}).get(p["kind"]) or {}).get(SHARP)
             if pu:   # how old Pinnacle's own price was when this play was found (stale-vs-stale test)
                 base["pin_age_min"] = round((now - datetime.fromisoformat(pu.replace("Z", "+00:00"))).total_seconds() / 60, 1)
@@ -3641,7 +3671,7 @@ def watch(minutes, sports):
                 games, plays = pull(s, now, st, ", ".join(reasons))
                 if games is not None:
                     S["games"], S["pulled"], S["mids"] = games, now.isoformat(), {}
-                    merge_alt_views(S)
+                    merge_alt_views(S, now)
                     if cur is not None:
                         S["inj"] = cur
                     for gid in games:   # re-base the move detector on this pull
@@ -5156,6 +5186,8 @@ def main():
             row(f"  exchanges, {lab[11:]}", [x for x in ps if x["book"] in EXCHANGES and fair_age(x) is not None and lo <= fair_age(x) < hi])
         for lab, lo, hi in (("Pinnacle price <2 min old", 0, 2), ("Pinnacle price 2-10 min", 2, 10), ("Pinnacle price 10+ min", 10, 1e9)):
             row(lab, [x for x in ps if x.get("pin_age_min") is not None and lo <= x["pin_age_min"] < hi])
+        for lab, lo, hi in (("alt priced <10 min old", 0, 10), ("alt priced 10-30 min", 10, 30), ("alt priced 30+ min", 30, 1e9)):
+            row(lab, [x for x in ps if x.get("alt_age_min") is not None and lo <= x["alt_age_min"] < hi])
         row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
         row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
         row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
