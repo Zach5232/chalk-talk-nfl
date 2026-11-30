@@ -641,7 +641,8 @@ def fs_recent(collection, field, since_iso):
 
 def play_id(p, event_id):
     line = "ml" if p["line"] is None else f"{p['line']:g}"
-    return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{p['sport']}_{event_id}_{p['kind']}_{p['side']}_{line}_{p['book']}")
+    return re.sub(r"[^A-Za-z0-9_.+-]", "_", f"{p['sport']}_{event_id}_{p['kind']}_{p['side']}_{line}_{p['book']}"
+                  + ("_nvl" if p.get("nvled") else ""))
 
 
 # ---------------- credits ----------------
@@ -2534,7 +2535,7 @@ def record(found, seen, now):
     another line with 2%+ more EV) edits that same Discord message instead of posting again."""
     best = {}
     for gid, g, p, size in found:   # one play per game / market / side: the best EV across books and alt lines
-        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")),   # test plays never crowd out real ones,
+        k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), bool(p.get("nvled")),   # test plays never crowd out real ones,
              p["book"] in LOG_ONLY_BOOKS or book_paused(p["book"], now))     # nor do log-only / out-of-funds books
         if k not in best or p["ev"] > best[k][2]["ev"]:
             best[k] = (gid, g, p, size)
@@ -3408,6 +3409,42 @@ def refresh_msg_doc(seen, now):
 WATCHDOG_STALE_MIN = 20
 
 
+NOVIG_LED_MIN_EV = 0.02
+
+
+def novig_led(sport, S, steam, now):
+    """After Novig moves, every sportsbook price on that game vs Novig's new two-sided mid. Logged as test plays only."""
+    out = []
+    for (gid, kind, side, line, book), odds in (BOOK_Q.get(sport) or {}).items():
+        if gid not in steam or book in EXCHANGES or side not in ("a", "b"):
+            continue
+        g = S["games"].get(gid)
+        m = (S.get("nv_mid") or {}).get((gid, kind, line))
+        if not g or m is None:
+            continue
+        hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
+        if hrs * 60 < START_BUFFER_MIN:
+            continue
+        pa = m if side == "a" else 1 - m
+        pay = payout(odds, book, sport)
+        ev = pa * (pay + 1) - 1
+        if not NOVIG_LED_MIN_EV <= ev <= MAX_EV:
+            continue
+        views = (g.get("views") or {}).get(kind) or []
+        pp = fair_side(sport, kind, views, line, side, only=SHARP) if views else None
+        stake = min(ev / pay * KELLY, MAX_STAKE)
+        out.append((gid, g, dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds),
+                                 label=label(g, kind, side, line), p_fair=round(pa, 4), fair_odds=american(pa),
+                                 ev=round(ev, 4), ev_pin=round(pp * (pay + 1) - 1, 4) if pp is not None else None,
+                                 stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL),
+                                 to_win=round(bet_size(stake * BANKROLL) * pay, 2), good_to=american(pa / (1 + NOVIG_LED_MIN_EV)),
+                                 bar=NOVIG_LED_MIN_EV, price_prob=round(prob(odds), 4), off_main=0.0,
+                                 test=True, nvled=True, steam=True), None))
+    if out:
+        log(f"[{sport}] novig-led: {len(out)} sportsbook price(s) behind Novig's move")
+    return out
+
+
 def watchdog():
     """Checks the scanner's heartbeat. During active hours (7 AM weekends / 9 AM weekdays to midnight ET) a heartbeat
     older than 20 minutes = down: one 🚨 post in #value-plays, exit 3 so the workflow starts it again. When the
@@ -3620,6 +3657,11 @@ def watch(minutes, sports):
                     n_quotes += len(q)
                     close_lines(s, S["games"], list(seen.values()), now)
                     save_fair(s, S["games"], S["pulled"], S["mids"])
+                    if steam:   # Novig-led test: sportsbook prices vs Novig's NEW price (the leader), not the lagging blend
+                        try:
+                            found += novig_led(s, S, steam, now)
+                        except Exception as e:  # noqa: BLE001
+                            log(f"[{s}] novig-led: {type(e).__name__}: {str(e)[:80]}")
             if s in ALT_SPORTS and upcoming:
                 try:
                     found += pull_alts(s, S, now, st)
@@ -5097,6 +5139,9 @@ def main():
             row(lab, [x for x in ps if lo <= x["ev"] < hi])
         for lab, lo, hi in (("found <1h out", 0, 1), ("found 1-3h out", 1, 3), ("found 3-6h out", 3, 6), ("found 6h+ out", 6, 999)):
             row(lab, [x for x in ps if lo <= hrs(x) < hi])
+        row("Novig-led (book vs Novig's new price)", [x for x in ps if x.get("nvled")])
+        for bk in sorted({x["book"] for x in ps if x.get("nvled")}):
+            row(f"  Novig-led @ {bk}", [x for x in ps if x.get("nvled") and x["book"] == bk])
         row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
         row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
         row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
