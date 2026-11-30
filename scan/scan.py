@@ -175,6 +175,9 @@ SWEEP_GAP_MIN = int(os.environ.get("SWEEP_GAP_MIN", "30"))   # re-pull sportsboo
 SWEEP_WITHIN_H = 6                                             # ... i.e. start within this many hours
 EMPTY_RETRY_MIN = 90       # a sport with no known upcoming games re-pulls this often (an empty pull can be a glitch)
 MIN_PULL_GAP_MIN = 15
+STEAM_MOVE = 0.015          # Novig moves first most often (owner, Nov 30): its mid moving this much in a minute = steam ...
+STEAM_PULL_GAP_MIN = 3      # ... -> re-price the sportsbooks within minutes, before the slow ones (BetRivers, FanDuel) follow
+STEAM_TAG_MIN = 6           # plays found this soon after a Novig move are tagged (paper test: chase vs. adverse selection)
 CLOSE_WINDOW_MIN = 12       # closing-line pull this close to the start (and any later pre-game pull updates it)
 START_BUFFER_MIN = 3       # no plays this close to (or after) the start: prices turn live and the fair line is pregame
 
@@ -3539,6 +3542,21 @@ def watch(minutes, sports):
                     moved.append(gid)
             if moved:
                 reasons.append(f"exchanges moved on {len(moved)} game(s)")
+            # Novig steam: its own two-sided mid per market, minute to minute
+            nvq = {}
+            for x in q:
+                if x["book"] == "novig" and x["side"] in ("a", "b"):
+                    nvq.setdefault((x["gid"], x["kind"], x["line"]), {})[x["side"]] = x["prob"]
+            nvm = {k: (v["a"] + 1 - v["b"]) / 2 for k, v in nvq.items() if "a" in v and "b" in v}
+            prev_nv = S.setdefault("nv_mid", {})
+            steam = {k[0] for k, m in nvm.items() if k in prev_nv and abs(m - prev_nv[k]) >= STEAM_MOVE}
+            prev_nv.update(nvm)
+            st_at = S.setdefault("steam_at", {})
+            for gid in steam:
+                st_at[gid] = now.isoformat()
+            if steam:
+                reasons.append(f"Novig steam on {len(steam)} game(s)")
+                S["steam_n"] = S.get("steam_n", 0) + 1
             cur = injury_snapshot(s)
             news = injury_news(S["inj"], cur, upcoming)
             if cur is not None and not news:
@@ -3578,7 +3596,8 @@ def watch(minutes, sports):
             if stale:
                 reasons.append(f"{len(stale)} exchange price(s) to confirm")
             if reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons
-                            or (news and age_min >= NEWS_PULL_GAP_MIN)):
+                            or (news and age_min >= NEWS_PULL_GAP_MIN)
+                            or (steam and age_min >= STEAM_PULL_GAP_MIN)):
                 games, plays = pull(s, now, st, ", ".join(reasons))
                 if games is not None:
                     S["games"], S["pulled"], S["mids"] = games, now.isoformat(), {}
@@ -3606,6 +3625,11 @@ def watch(minutes, sports):
                     found += pull_alts(s, S, now, st)
                 except Exception as e:  # noqa: BLE001 -- alternates never stop the scan
                     log(f"[{s}] alternate lines: {type(e).__name__}: {str(e)[:80]}")
+            if found:   # tag plays near a Novig move: sportsbooks = chasing steam; exchanges = maybe betting into it
+                for gid_, g_, p_, sz_ in found:
+                    t_ = (S.get("steam_at") or {}).get(gid_)
+                    if t_ and (now - datetime.fromisoformat(t_)).total_seconds() <= STEAM_TAG_MIN * 60:
+                        p_["steam"] = True
             if found:
                 apply_taps(seen)   # your latest taps (Bet it / Line moved / Pass) count before anything new is posted
                 n_alerts += record(found, seen, now)
@@ -5073,6 +5097,11 @@ def main():
             row(lab, [x for x in ps if lo <= x["ev"] < hi])
         for lab, lo, hi in (("found <1h out", 0, 1), ("found 1-3h out", 1, 3), ("found 3-6h out", 3, 6), ("found 6h+ out", 6, 999)):
             row(lab, [x for x in ps if lo <= hrs(x) < hi])
+        row("after Novig steam: books", [x for x in ps if x.get("steam") and x["book"] not in EXCHANGES])
+        row("after Novig steam: exchanges", [x for x in ps if x.get("steam") and x["book"] in EXCHANGES])
+        row("no steam: books", [x for x in ps if not x.get("steam") and x["book"] not in EXCHANGES])
+        for bk in ("betrivers", "fanduel", "betmgm", "ballybet", "williamhill_us", "betonlineag"):
+            row(f"  steam @ {bk}", [x for x in ps if x.get("steam") and x["book"] == bk])
         row("Pinnacle EV >= 2%", [x for x in ps if (x.get("ev_pin") or 0) >= 0.02])
         row("Pinnacle EV < consensus EV", [x for x in ps if (x.get("ev_pin") or 0) < x["ev"]])
         row("Pinnacle EV >= consensus EV", [x for x in ps if (x.get("ev_pin") or 0) >= x["ev"]])
