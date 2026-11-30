@@ -3719,7 +3719,7 @@ def venue_moves(sport, S, q, now):
             g = S["games"].get(gid) or {}
             views = (g.get("views") or {}).get(kind) or []
             pend.append(dict(sport=sport, venue=venue, gid=gid, kind=kind, line=line, frm=round(prev[k], 4), to=round(m, 4),
-                             t=now.isoformat(), start=g.get("start"),
+                             t=now.isoformat(), start=g.get("start"), home=g.get("home"), away=g.get("away"),
                              cons=_r4(fair_side(sport, kind, views, line, "a", without=venue)) if views else None,
                              pin=_r4(fair_side(sport, kind, views, line, "a", only=SHARP)) if views else None,
                              snap={o[0]: round(v, 4) for o, v in mids.items() if o[1:] == k[1:] and o[0] != venue}))
@@ -3759,7 +3759,8 @@ def book_moves(sport, S, old_games, now):
                     if g2 == gid and k2 == kind and l2 == line and (o, g2, k2, l2) in snap_prev:
                         exb[o] = int((m - snap_prev[(o, g2, k2, l2)]) * d >= 0.005)
                 pend.append(dict(sport=sport, venue=bk, gid=gid, kind=kind, line=line, frm=round(old[(bk, line)], 4),
-                                 to=round(q_, 4), t=now.isoformat(), start=g.get("start"), ex_before=exb, book_move=True))
+                                 to=round(q_, 4), t=now.isoformat(), start=g.get("start"), home=g.get("home"), away=g.get("away"),
+                                 ex_before=exb, book_move=True))
     S["vmid_pull"] = dict(S.get("vmid") or {})
 
 
@@ -3786,6 +3787,8 @@ def resolve_moves(sport, S, now):
             continue
         ev["close"] = _r4(fair_side(sport, ev["kind"], views, ev["line"], "a"))
         ev["close_eq"] = _r4(_fair_w(sport, ev["kind"], views, ev["line"], "a", None, lambda bk, w: 1.0))
+        # the yardstick for 'did this venue's move predict the close': every OTHER book and exchange, all 1x
+        ev["close_neutral"] = _r4(_fair_w(sport, ev["kind"], views, ev["line"], "a", ev["venue"], lambda bk, w: 1.0))
         ev["close_at"] = now.isoformat()
         day = now.astimezone(ET).strftime("%Y-%m-%d")
         cnt = S.setdefault("moves_saved", {})
@@ -5467,10 +5470,39 @@ def main():
     if a.mode == "movesreport":   # who moves first, and whose moves the close agrees with -- from our own data
         now = datetime.now(timezone.utc)
         mv = fs_recent("scan_moves", "t", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 3))).isoformat())
-        print(f"line moves logged: {len(mv)}")
-        print("  venue            moves  close went that way  avg share of move kept  | others followed in 10 min / exchanges moved first")
+        print(f"line moves logged: {len(mv)} (close = every OTHER book and exchange, all 1x -- no venue favoured)")
+        # results: did the side each move went toward win more often than the pre-move price said?
+        cache = {}
+        for x in mv:
+            if not x.get("home") or not x.get("start") or x["kind"] not in ("h2h", "spread", "total"):
+                continue
+            day = datetime.fromisoformat(x["start"]).astimezone(ET).strftime("%Y-%m-%d")
+            if datetime.fromisoformat(x["start"]) > now - timedelta(hours=4):
+                continue
+            key = (x["sport"], day)
+            if key not in cache:
+                try:
+                    cache[key] = espn_finals(*key)
+                except Exception:  # noqa: BLE001
+                    cache[key] = []
+            fin = [f for f in cache[key] if any(name_hits(n, x["home"]) or name_hits(x["home"], n) for n in f["home"])
+                   and any(name_hits(n, x["away"]) or name_hits(x["away"], n) for n in f["away"])]
+            if len(fin) == 1:
+                sd_ = "a" if x["to"] > x["frm"] else "b"
+                r_ = grade_result(dict(kind=x["kind"], side=sd_, line=x["line"], sport=x["sport"]), fin[0]["hs"], fin[0]["as_"])
+                if r_ in ("win", "loss"):
+                    x["_won"] = r_ == "win"
+                    x["_before"] = x["frm"] if sd_ == "a" else 1 - x["frm"]
+        print("  venue            moves  neutral close went that way  median share kept | toward-side won vs pre-move price said"
+              " | others followed in 10 min / exchanges moved first")
         for v_ in sorted({x["venue"] for x in mv}):
-            xs = [x for x in mv if x["venue"] == v_ and x.get("close") is not None and x["to"] != x["frm"]]
+            xs = [x for x in mv if x["venue"] == v_ and (x.get("close_neutral") if x.get("close_neutral") is not None
+                                                       else x.get("close")) is not None and x["to"] != x["frm"]]
+            for x in xs:
+                x["close"] = x["close_neutral"] if x.get("close_neutral") is not None else x["close"]
+            gr = [x for x in mv if x["venue"] == v_ and "_won" in x]
+            res = (f"{sum(x['_won'] for x in gr)}/{len(gr)} won vs {sum(x['_before'] for x in gr):.1f} said"
+                   if gr else "-")
             if not xs:
                 continue
             same = [x for x in xs if (x["close"] - x["frm"]) * (x["to"] - x["frm"]) > 0]
@@ -5483,8 +5515,8 @@ def main():
                     exb.setdefault(o, []).append(f)
             tail = " ".join(f"{o} {sum(f) / len(f):.0%}(n{len(f)})" for o, f in sorted(fol.items()))
             tail2 = " ".join(f"{o} {sum(f) / len(f):.0%}(n{len(f)})" for o, f in sorted(exb.items()))
-            print(f"  {v_:16s} {len(xs):5d}  {len(same) / len(xs):6.0%}            {kept[len(kept) // 2]:+.2f} median"
-                  f"  | {tail}{(' / before: ' + tail2) if tail2 else ''}")
+            print(f"  {v_:16s} {len(xs):5d}  {len(same) / len(xs):6.0%}                      {kept[len(kept) // 2]:+.2f}"
+                  f"           | {res} | {tail}{(' / before: ' + tail2) if tail2 else ''}")
         return
     if a.mode == "gradenow":   # grade finished games now (2 h after start, finals only), then the paper report
         os.environ["SCAN_GRADE_AFTER_H"] = "2"
