@@ -2022,6 +2022,26 @@ def _devig_all(ia, ib):
     return out
 
 
+def solo_fairs(sport, g, kind, side, line, without=None, now=None):
+    """Each book / exchange ON ITS OWN as the fair line at this number (its exact price, else moved from its nearest
+    number within the sport's usual range) -- the 'is one book the sharpest?' test. {book: p}"""
+    views = list((g.get("views") or {}).get(kind) or [])
+    if now is not None:
+        views += [v[:4] for v in ((g.get("exviews") or {}).get(kind) or {}).values()
+                  if (now - datetime.fromisoformat(v[4])).total_seconds() <= EXVIEW_MAX_MIN * 60]
+    out = {}
+    for bk in {v[0] for v in views}:
+        if bk == without:
+            continue
+        try:
+            q = fair_side(sport, kind, [v for v in views if v[0] == bk], line, side, only=bk)
+        except Exception:  # noqa: BLE001
+            q = None
+        if q is not None:
+            out[bk] = round(q, 4)
+    return out
+
+
 def devig_variants(sport, g, kind, side, line, book):
     """Consensus at this exact number (today's weights, the book being checked left out) under each devig method."""
     rows = [r for r in ((g.get("raw") or {}).get(kind) or []) if r[0] != book and r[1] == line]
@@ -2936,6 +2956,7 @@ def record(found, seen, now):
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
             base["bv"] = book_views(p["sport"], g, p["kind"], p["side"], p["line"])
             base["dv"] = devig_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"])
+            base["solo"] = solo_fairs(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
             bu = ((g.get("upd") or {}).get(p["kind"]) or {}).get(p["book"])
             if bu:   # how old this book's own price was in the feed when we found the play
                 base["book_age_min"] = round((now - datetime.fromisoformat(bu.replace("Z", "+00:00"))).total_seconds() / 60, 1)
@@ -3757,6 +3778,7 @@ def close_lines(sport, games, plays, now):
             cv["booksonly"] = _fair_w(sport, p["kind"], views, p["line"], p["side"], None,
                                       lambda bk, w: 0.0 if bk in EXCHANGES or bk == SHARP else 1.0)
             doc["cv"] = {k: round(v, 4) for k, v in cv.items() if isinstance(v, (int, float))}
+            doc["cv_solo"] = solo_fairs(sport, g, p["kind"], p["side"], p["line"], None, now)   # each book's own close
         except Exception:  # noqa: BLE001 -- the test never blocks the close
             pass
         fs_set(f"scan_plays/{p.get('_id') or play_id(p, p['event_id'])}", doc)
@@ -5824,6 +5846,40 @@ def main():
             print(f"over-the-cap plays (matching audit), {len(ocp)}:")
             for x in sorted(ocp, key=lambda y: y["start"])[-40:]:
                 print(f"  {x['start'][:10]} {x['sport']:6s} {x['book']:11s} {x['kind']:6s} {x['label'][:40]:40s} EV {x['ev']:+.0%} {x['result']}")
+        # THE SCOREBOARD: every fair-line and closing-line version scored the same way, on the same plays as the price
+        # we bet at. Brier gap < 0 = that version predicted results better than the market price did (the bar a
+        # trustworthy fair line has to clear); its own 2%+ picks' ROI; per-game clustered spread is in 'row' above.
+        def board(title, get, pick=True):
+            cand = {}
+            for x in ps:
+                if x["result"] not in ("win", "loss"):
+                    continue
+                for k, v in (get(x) or {}).items():
+                    v = v[0] if isinstance(v, list) else v
+                    if isinstance(v, (int, float)) and 0 < v < 1:
+                        cand.setdefault(k, []).append((x, v))
+            rows_ = []
+            for k, xs in cand.items():
+                if len(xs) < 40:
+                    continue
+                pr = [1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x, _ in xs]
+                y = [x["result"] == "win" for x, _ in xs]
+                bv = sum((v - w) ** 2 for (x, v), w in zip(xs, y)) / len(xs)
+                bp = sum((q - w) ** 2 for q, w in zip(pr, y)) / len(xs)
+                pk = [x for x, v in xs if v * (1 + payout(x["odds"], x["book"], x["sport"])) - 1 >= 0.02]
+                roi = (sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in pk) / len(pk)) if pk else 0.0
+                rows_.append((bv - bp, k, len(xs), len(pk), roi))
+            if rows_:
+                print(f"{title} (Brier gap vs the price we bet at: negative = beat the market)")
+                for gap, k, n, npk, roi in sorted(rows_)[:40]:
+                    print(f"  {k:18s} n{n:5d}  gap {gap:+.4f}" + (f"  | 2%+ picks {npk:5d} ROI {roi:+6.1%}" if pick else ""))
+        board("SCOREBOARD fair lines: today's + saved variants", lambda x: dict(x.get("fv") or {}, live=x.get("p_fair")))
+        board("SCOREBOARD fair lines: weighting x method", lambda x: x.get("av"))
+        board("SCOREBOARD fair lines: single book alone", lambda x: {f"solo:{k}": v for k, v in (x.get("solo") or {}).items()})
+        board("SCOREBOARD fair lines: devig method", lambda x: {f"devig:{k}": v for k, v in (x.get("dv") or {}).items()})
+        board("SCOREBOARD closing lines (what CLV should be measured against)",
+              lambda x: dict({f"close:{k}": v for k, v in (x.get("cv") or {}).items()},
+                             **{f"close-solo:{k}": v for k, v in (x.get("cv_solo") or {}).items()}), pick=False)
         # which closing line predicts results best? (Brier: lower = better), and does beating it mean winning?
         cvp = [x for x in ps if x["result"] in ("win", "loss") and x.get("cv")]
         if cvp:
