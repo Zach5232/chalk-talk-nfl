@@ -5866,13 +5866,29 @@ def main():
                 y = [x["result"] == "win" for x, _ in xs]
                 bv = sum((v - w) ** 2 for (x, v), w in zip(xs, y)) / len(xs)
                 bp = sum((q - w) ** 2 for q, w in zip(pr, y)) / len(xs)
-                pk = [x for x, v in xs if v * (1 + payout(x["odds"], x["book"], x["sport"])) - 1 >= 0.02]
+                pkv = [(x, v) for x, v in xs if v * (1 + payout(x["odds"], x["book"], x["sport"])) - 1 >= 0.02]
+                pk = [x for x, v in pkv]
                 roi = (sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in pk) / len(pk)) if pk else 0.0
-                rows_.append((bv - bp, k, len(xs), len(pk), roi))
+                # the misprice test: on this version's 2%+ picks, did the neutral close (every book 1x) move toward
+                # its fair line? share toward, and how much of the gap (price -> its fair) the close covered
+                tw, cov = [], []
+                for x, v in pkv:
+                    c_ = (x.get("cv") or {}).get("equal")
+                    if c_ is None:
+                        continue
+                    pp = 1 / (1 + payout(x["odds"], x["book"], x["sport"]))
+                    if abs(v - pp) > 1e-6:
+                        tw.append((c_ - pp) * (v - pp) > 0)
+                        cov.append(max(-2.0, min(2.0, (c_ - pp) / (v - pp))))
+                cov.sort()
+                rows_.append((bv - bp, k, len(xs), len(pk), roi, len(tw), (sum(tw) / len(tw)) if tw else None,
+                              cov[len(cov) // 2] if cov else None))
             if rows_:
                 print(f"{title} (Brier gap vs the price we bet at: negative = beat the market)")
-                for gap, k, n, npk, roi in sorted(rows_)[:40]:
-                    print(f"  {k:18s} n{n:5d}  gap {gap:+.4f}" + (f"  | 2%+ picks {npk:5d} ROI {roi:+6.1%}" if pick else ""))
+                for gap, k, n, npk, roi, nt, tow, cvd in sorted(rows_, key=lambda r: -(r[6] or 0) if pick else r[0])[:40]:
+                    mp = (f"  | close moved toward its fair {tow:4.0%} of {nt} picks, median gap covered {cvd:+.2f}"
+                          if (pick and tow is not None) else "")
+                    print(f"  {k:18s} n{n:5d}  gap {gap:+.4f}" + (f"  | 2%+ picks {npk:5d} ROI {roi:+6.1%}" if pick else "") + mp)
         board("SCOREBOARD fair lines: today's + saved variants", lambda x: dict(x.get("fv") or {}, live=x.get("p_fair")))
         board("SCOREBOARD fair lines: weighting x method", lambda x: x.get("av"))
         board("SCOREBOARD fair lines: single book alone", lambda x: {f"solo:{k}": v for k, v in (x.get("solo") or {}).items()})
