@@ -715,6 +715,7 @@ STATE_FILE = os.environ.get("SCAN_STATE_FILE", "state/plays.json.gz")
 STATE_MAX_AGE_H = 12          # an older memory file is ignored (fall back to reading the database)
 STATE_KEEP_H = 30             # plays kept in memory: games that started in the last 30 h, and everything later
 PLAYSTORE = {}                # play id -> doc, everything written or read this run
+TOUCHED = set()               # plays written this run (copied to the odds archive at save time)
 STATE_OK = [False]            # memory loaded (or seeded from the database) -- only then is it saved back
 
 
@@ -722,6 +723,7 @@ def _store(path, data, merge=False):
     if not path.startswith("scan_plays/"):
         return
     pid = path.split("/", 1)[1]
+    TOUCHED.add(pid)
     d = {k: v for k, v in data.items() if k != "_id"}
     if merge and pid in PLAYSTORE:
         PLAYSTORE[pid].update(d)
@@ -782,6 +784,9 @@ def state_save(now=None):
         os.replace(tmp, STATE_FILE)
     except Exception as e:  # noqa: BLE001
         log(f"scanner memory save failed: {type(e).__name__}")
+    if TOUCHED:   # the play log too (fair line, alert, close, CLV, result): latest version of every play changed
+        archive("plays", "log", [dict(PLAYSTORE[k], _id=k) for k in sorted(TOUCHED) if k in PLAYSTORE], now)
+        TOUCHED.clear()
 
 
 def fs_update(path, fields):
