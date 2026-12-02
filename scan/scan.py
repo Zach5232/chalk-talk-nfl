@@ -3148,6 +3148,10 @@ def record(found, seen, now):
                        alerted_at=now.isoformat(), msg_id=mid, first_id=pid, msg_text=text, msg_base=text,
                        via="bot" if mid in BOT_MSGS else "webhook", **({"rel": sorted(set(rel_tags))} if rel_tags else {}),
                        **({"link": list(lk)} if lk else {}))
+            if PAPER and mid:   # paper (owner): every alert counts as bet at its alert price and stake, so the
+                # protect-your-bet / middle / lock / other-side follow-ups fire and get logged exactly as if real
+                doc.update(taken=True, stake_taken=p.get("stake_usd"), taken_odds=p["odds"], taken_book=p["book"],
+                           tapped_at=now.isoformat(), paper_taken=True)
             fs_set(f"scan_plays/{pid}", doc)
             seen[pid] = doc
             if mid:
@@ -4989,7 +4993,7 @@ def health_report(now):
 
 def grade():
     now = datetime.now(timezone.utc)
-    back = timedelta(days=4) if os.environ.get("SCAN_GRADE_FULL") else timedelta(hours=36)   # database read budget
+    back = timedelta(days=4) if os.environ.get("SCAN_GRADE_FULL") else timedelta(hours=20)   # same day + last night
     plays = [p for p in fs_recent("scan_plays", "start", (now - back).isoformat()) if not p.get("result")
              and p.get("kind") != "future"
              and datetime.fromisoformat(p["start"]) < now - timedelta(hours=float(os.environ.get("SCAN_GRADE_AFTER_H") or 4))]
@@ -5808,6 +5812,8 @@ def main():
                 imp = sum(1 / (1 + payout(x["odds"], x["book"], x["sport"])) for x in pk)
                 print(f"  {k:12s} {len(xs):6d}  {br:.4f} | {len(pk):5d} {sum(x['result'] == 'win' for x in pk):5d} {imp:8.1f} {roi(pk):+6.1%}"
                       f" | {len(few):4d} {roi(few):+6.1%} | {len(many):4d} {roi(many):+6.1%}")
+        for t_ in ("middle_with_bet", "arb_with_bet", "better_other_side", "same_side"):
+            row(f"follow-up: {t_}", [x for x in ps if t_ in (x.get("rel") or [])])
         row("Pinnacle-light only (Pinnacle 1x, no veto)", [x for x in ps if x.get("nopin")])
         row("  Pinnacle-light: sportsbooks", [x for x in ps if x.get("nopin") and x["book"] not in EXCHANGES])
         row("  Pinnacle-light: exchanges", [x for x in ps if x.get("nopin") and x["book"] in EXCHANGES])
