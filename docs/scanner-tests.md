@@ -1,0 +1,81 @@
+# Scanner test checklist (December research month)
+
+Paper only, Discord silent. Every test is judged by results and by the neutral closing line, never by one book alone.
+Status: ✅ done · 🟢 collecting · ⏳ starts / judged later · ❓ open question.
+Agreed test for "we have an edge" (proposed, owner to confirm): a version beats the price we bet at, in both halves of
+the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,000+ picks; not one sport or one day.
+
+## A. Fair line and CLV: which line to trust
+| # | Test | Question it answers | Since | Judged |
+|---|---|---|---|---|
+| A1 | Saved fair-line versions (today's, Pinnacle only, equal, fresh, Circa on/off, exchanges on/off, exchange blend) | Which weighting finds real value | Nov 19 | Weekly |
+| A2 | 18 weighting × method versions (6 weightings × exact / in-between / formula), books' + exchanges' ladders | Best way to price spreads, totals, alternates, team totals | Nov 30 | Weekly |
+| A3 | Single book alone as the fair line (every book and exchange) | Is one book the sharpest? | Dec 1 | Weekly |
+| A4 | Devig methods (power, multiplicative, additive, Shin) | Best way to strip the margin | Dec 1 | Weekly |
+| A5 | Misprice test: does the neutral close move toward each version's fair line on its 2%+ picks | Which fair line spots real mispricing | Dec 1 | Weekly |
+| A6 | Closing-line versions + every book's own close | What to measure CLV against | Nov 29 / Dec 1 | Weekly |
+| A7 | Pinnacle-light (every book 1×, no Pinnacle veto) | Are we relying too much on Pinnacle? | Nov 30 | Weekly |
+| A8 | Novig's own live prices in the fair line (replaces the feed's stale copy) — a change to the live rule | Fresher inputs | Nov 30 | — |
+
+## B. Alternate lines and team totals
+| # | Test | Question | Since | Judged |
+|---|---|---|---|---|
+| B1 | Formula vs Pinnacle's real alternate prices, by distance | How wrong is the formula? (CBB spreads ~2% at 2 pts, NBA 4% at 3+) | Nov 30 | ✅ first read |
+| B2 | Ladder width per book (spreads, totals, team totals) | What curve does each book really use? | Nov 30 | 🟢 |
+| B3 | Ladder coverage per book | Which books' ladders come through the feed | Nov 30 | ✅ (books 2–5× Pinnacle; BetOnline/Circa none) |
+| B4 | Exact number vs estimated from the main line | Never bet numbers no book priced? | Nov 30 | Weekly |
+| B5 | Stale alternate-price fix + alternate price age per play | Was stale-vs-stale costing us? | Nov 30 | Weekly |
+| B6 | College basketball alternates | — | Nov 29 | Weekly |
+| B7 | Team totals, all 5 sports | — | Nov 29 | Weekly (−11% early) |
+| B8 | Alternate formula backtest, CBB 4 seasons (20,900 games) | Better formula? | Dec 1 | ✅ all tie; width 11 is right |
+| B9 | **Alternate tails underpriced?** (books' ladders narrower than real results) | The top lead | archive | ⏳ Dec 7 |
+
+## C. Timing, stale lines, who moves first
+| # | Test | Question | Since | Judged |
+|---|---|---|---|---|
+| C1 | Who-moves-first log (every venue, neutral close + results) | Who's actually sharp / fast | Nov 30 (fixed 3:35 PM) | Weekly |
+| C2 | Re-price books after any exchange move + books vs the moved exchange price | Are some books behind? | Nov 30 | Weekly |
+| C3 | Feed freshness by book + bet book's own price age | Is the feed stale? | Dec 1 | ✅ feed is fresh (<1 min) |
+| C4 | Fair-line age / Pinnacle price age slices | Stale vs stale | Nov 30 | Weekly |
+| C5 | Final close re-taken within 5 min of start + close timing | Accurate closes | Dec 1 | ✅ working |
+| C6 | Sportsbook stale prices (by book) | Our one positive signal | ongoing | Weekly |
+
+## D. Exchanges
+| # | Test | Question | Since | Judged |
+|---|---|---|---|---|
+| D1 | Price gaps between venues: arbs + cheap middles (size, how long they last) | Free money between exchanges? | Dec 2 | ⏳ Dec 7 |
+| D2 | Posting our own prices (maker): fill rate, were fills bad | Earn the spread instead of paying it? | archive | ⏳ Dec 7 |
+| D3 | Kalshi / Polymarket casual-money bias (longshots, popular sides) | Retail mispricing? | archive | ⏳ Dec 7 |
+| D4 | Order-book size: results by money available | Thin prices = unreliable / unfillable? | Dec 1 | Weekly |
+| D5 | Paper prices vs your real fills (Juice Reel) | Do we fill at the alert price? | — | ✅ yes (82%); ProphetX worse |
+
+## E. Rules and thresholds
+| # | Test | Since | Judged |
+|---|---|---|---|
+| E1 | EV cutoff table (1% … 12%) | Dec 1 | Weekly |
+| E2 | Longshots, 6h+ early, stake size, price ranges | Dec 1 | Weekly |
+| E3 | Over-the-cap (12%+) matching audit | Dec 1 | ❓ Spurs game: matching bug or stale line? |
+| E4 | Paper follow-ups as if every alert was bet: protect-your-bet, middles, locks, other side | Dec 2 | Weekly |
+| E5 | Injury / goalie news timing | Dec 1 | Weekly |
+
+## F. Backtests already done
+| # | Backtest | Result |
+|---|---|---|
+| F1 | 11 days, fair-line versions vs price | All lose −3% to −6%; price ≥ fair line in accuracy |
+| F2 | NHL morning vs close, 1,510 games | No 2%+ misprices on main lines; BetOnline best single fair line; BetRivers/Bally worst |
+| F3 | NHL closing accuracy, 3 seasons | Pinnacle close best by a hair; all blends tie |
+| F4 | CBB alternate formulas, 4 seasons | Formulas tie; books' ladders may be too steep (lead → B9) |
+
+## G. Data and plumbing
+| # | Item | Status |
+|---|---|---|
+| G1 | Odds archive (every pull, alternates, exchange prices + size every 5 min, play log) → NHL-Model `odds-archive` | ⏳ first push 3:20 AM Dec 2 |
+| G2 | Scanner memory in NHL-Model `scanner-state` (no database reads to remember) | ⏳ first check 3:20 AM Dec 2 |
+| G3 | Database read budget (grading 20h, credits every 30 cycles, report reads once) | ✅ |
+| G4 | Grading audit | ✅ clean |
+| G5 | Reports read from the archive instead of the database | To do |
+
+## H. Waiting on the owner
+- Historical download for CBB + NBA main lines (~5,000 credits) — not approved yet
+- Props: small sample test later (expensive per market)
+- Showing order-book size on alerts when betting resumes
