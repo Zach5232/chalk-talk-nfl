@@ -710,7 +710,101 @@ def fs_get(path):
     return {k: _unval(v) for k, v in r.json().get("fields", {}).items()}
 
 
+# ---------- scanner memory: kept in the owner's PRIVATE repo between runs (no database reads to remember) ----------
+STATE_FILE = os.environ.get("SCAN_STATE_FILE", "state/plays.json.gz")
+STATE_MAX_AGE_H = 12          # an older memory file is ignored (fall back to reading the database)
+STATE_KEEP_H = 30             # plays kept in memory: games that started in the last 30 h, and everything later
+PLAYSTORE = {}                # play id -> doc, everything written or read this run
+STATE_OK = [False]            # memory loaded (or seeded from the database) -- only then is it saved back
+
+
+def _store(path, data, merge=False):
+    if not path.startswith("scan_plays/"):
+        return
+    pid = path.split("/", 1)[1]
+    d = {k: v for k, v in data.items() if k != "_id"}
+    if merge and pid in PLAYSTORE:
+        PLAYSTORE[pid].update(d)
+    else:
+        PLAYSTORE[pid] = d
+
+
+def state_load(now=None):
+    """Load the memory file. True if usable; then pick up only what changed in the database since it was saved."""
+    if STATE_OK[0]:
+        return True
+    now = now or datetime.now(timezone.utc)
+    try:
+        import gzip
+        if not os.path.exists(STATE_FILE):
+            return False
+        st = json.load(gzip.open(STATE_FILE, "rt"))
+        saved = datetime.fromisoformat(st["saved_at"])
+        if (now - saved).total_seconds() > STATE_MAX_AGE_H * 3600:
+            log(f"scanner memory is {(now - saved).total_seconds() / 3600:.0f}h old: reading the database instead")
+            return False
+        PLAYSTORE.update(st["plays"])
+        newer = fs_recent("scan_plays", "_upd", (saved - timedelta(minutes=10)).isoformat())
+        for x in newer:
+            PLAYSTORE[x["_id"]] = {k: v for k, v in x.items() if k != "_id"}
+        STATE_OK[0] = True
+        log(f"scanner memory: {len(st['plays'])} plays from the private repo + {len(newer)} changed since (database reads)")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"scanner memory unreadable ({type(e).__name__}): reading the database instead")
+        return False
+
+
+def plays_since(start_iso):
+    """Plays whose game starts at/after start_iso: from memory when it's loaded, else one database read (which then
+    seeds the memory)."""
+    if state_load():
+        return [dict(v, _id=k) for k, v in PLAYSTORE.items() if (v.get("start") or "") >= start_iso]
+    xs = fs_recent("scan_plays", "start", start_iso)
+    for x in xs:
+        PLAYSTORE[x["_id"]] = {k: v for k, v in x.items() if k != "_id"}
+    STATE_OK[0] = True
+    return xs
+
+
+def state_save(now=None):
+    if not STATE_OK[0] or DRY:
+        return
+    now = now or datetime.now(timezone.utc)
+    try:
+        import gzip
+        cut = (now - timedelta(hours=STATE_KEEP_H)).isoformat()
+        keep = {k: v for k, v in PLAYSTORE.items() if (v.get("start") or "") >= cut}
+        os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with gzip.open(tmp, "wt") as fh:
+            json.dump({"saved_at": now.isoformat(), "plays": keep}, fh, default=str, separators=(",", ":"))
+        os.replace(tmp, STATE_FILE)
+    except Exception as e:  # noqa: BLE001
+        log(f"scanner memory save failed: {type(e).__name__}")
+
+
+def fs_update(path, fields):
+    """Write only these fields (the rest of the document is left as is) -- safe from a stale copy."""
+    fields = dict(fields, _upd=datetime.now(timezone.utc).isoformat()) if path.startswith("scan_plays/") else fields
+    _store(path, fields, merge=True)
+    if DRY:
+        old = json.load(open(_dry_file(path))) if os.path.exists(_dry_file(path)) else {}
+        return fs_set(path, {**old, **fields})
+    body = {"fields": {k: _val(v) for k, v in fields.items()}}
+    params = [("updateMask.fieldPaths", k) for k in fields]
+    for wait in (2, 5, 15, None):
+        r = requests.patch(doc_url(path), headers={"Authorization": f"Bearer {token()}"}, params=params, json=body, timeout=30)
+        if wait is None or (r.status_code != 429 and r.status_code < 500):
+            break
+        time.sleep(wait)
+    r.raise_for_status()
+
+
 def fs_set(path, data):
+    if path.startswith("scan_plays/"):
+        data = dict(data, _upd=datetime.now(timezone.utc).isoformat())
+        _store(path, data)
     if DRY:
         os.makedirs(DRY_DIR, exist_ok=True)
         json.dump(data, open(_dry_file(path), "w"), default=str)
@@ -4049,7 +4143,7 @@ def listen(minutes):
         return time.sleep(minutes * 60)
     t_end = time.time() + minutes * 60
     now = datetime.now(timezone.utc)
-    seen = {p["_id"]: p for p in fs_recent("scan_plays", "start", (now - timedelta(hours=8)).isoformat())}
+    seen = {p["_id"]: p for p in plays_since((now - timedelta(hours=8)).isoformat())}
     BOT_MSGS.update(x["msg_id"] for x in seen.values() if x.get("via") == "bot" and x.get("msg_id"))
     refresh_msg_doc(seen, now)
     threading.Thread(target=gateway, daemon=True).start()
@@ -4066,6 +4160,8 @@ def listen(minutes):
         n = apply_taps(seen)
         if n:
             log(f"applied {n} tap(s)")
+            state_save()
+    state_save()
 
 
 def watch(minutes, sports):
@@ -4079,7 +4175,7 @@ def watch(minutes, sports):
         POST = False
     t_end = time.time() + minutes * 60
     load_nofunds()
-    seen = {p["_id"]: p for p in fs_recent("scan_plays", "start", (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat())}
+    seen = {p["_id"]: p for p in plays_since((datetime.now(timezone.utc) - timedelta(hours=8)).isoformat())}
     BOT_MSGS.update(x["msg_id"] for x in seen.values() if x.get("via") == "bot" and x.get("msg_id"))
     refresh_msg_doc(seen, datetime.now(timezone.utc))
     if bot_on():
@@ -4294,9 +4390,12 @@ def watch(minutes, sports):
         set_presence(f"prices · last check {datetime.now(ET).strftime('%-I:%M %p')}")
         if cycle % 4 == 1:
             heartbeat("watch", {"cycle": cycle})
+        if cycle % 30 == 0:
+            state_save()   # a cancelled run still leaves a recent memory behind
         log(f"cycle {cycle}: {n_quotes} exchange prices checked, {n_alerts} alert(s), {n_edits} status update(s); "
             f"credits {st['used']}/{CREDIT_CAP}")
         time.sleep(max(0, min(CYCLE_S, t_end - time.time())))
+    state_save()
     try:   # free (ESPN finals): tonight's finished games are graded before the run ends
         grade()
     except Exception as e:  # noqa: BLE001
@@ -4994,7 +5093,7 @@ def health_report(now):
 def grade():
     now = datetime.now(timezone.utc)
     back = timedelta(days=4) if os.environ.get("SCAN_GRADE_FULL") else timedelta(hours=20)   # same day + last night
-    plays = [p for p in fs_recent("scan_plays", "start", (now - back).isoformat()) if not p.get("result")
+    plays = [p for p in plays_since((now - back).isoformat()) if not p.get("result")
              and p.get("kind") != "future"
              and datetime.fromisoformat(p["start"]) < now - timedelta(hours=float(os.environ.get("SCAN_GRADE_AFTER_H") or 4))]
     cache, done = {}, 0
@@ -5007,12 +5106,11 @@ def grade():
                and any(name_hits(n, p["away"]) or name_hits(p["away"], n) for n in f["away"])]
         if len(fin) != 1:
             if datetime.fromisoformat(p["start"]) < now - timedelta(days=4):
-                fs_set(f"scan_plays/{p['_id']}", {**{k: v for k, v in p.items() if k != "_id"}, "result": "no result"})
+                fs_update(f"scan_plays/{p['_id']}", {"result": "no result"})
             continue
         f = fin[0]
         if (p.get("alerted_at") or p.get("found") or "") >= p["start"]:
-            fs_set(f"scan_plays/{p['_id']}", {**{k: v for k, v in p.items() if k != "_id"},
-                                             "result": "void: posted after the start", "graded_at": now.isoformat()})
+            fs_update(f"scan_plays/{p['_id']}", {"result": "void: posted after the start", "graded_at": now.isoformat()})
             continue
         res = grade_result(p, f["hs"], f["as_"])
         try:   # fees as of when the play was found / bet
@@ -5021,7 +5119,7 @@ def grade():
             FEE_CLOCK[0] = None
         pay = payout(p["odds"], p["book"], p["sport"])
         pl = {"win": pay, "loss": -1.0, "push": 0.0}[res]
-        doc = {k: v for k, v in p.items() if k != "_id"}
+        doc = {}
         if p.get("taken"):   # your bet at the price and stake you actually got
             pay_t = payout(p.get("taken_odds") or p["odds"], p.get("taken_book") or p["book"], p["sport"])
             doc["pl_taken_usd"] = round({"win": pay_t, "loss": -1.0, "push": 0.0}[res]
@@ -5032,11 +5130,12 @@ def grade():
                    clv=round(p["p_close"] * (1 + pay) - 1, 4) if p.get("p_close") is not None else None,
                    clv_pin=round(p["p_close_pin"] * (1 + pay) - 1, 4) if p.get("p_close_pin") is not None else None,
                    graded_at=now.isoformat(), final_hs=f["hs"], final_as=f["as_"])
-        fs_set(f"scan_plays/{p['_id']}", doc)
+        fs_update(f"scan_plays/{p['_id']}", doc)   # result fields only: never overwrites newer data with an old copy
         done += 1
     # (reports are on demand now -- 'timing', 'books', 'yday' modes -- so grading reads only what it grades)
     FEE_CLOCK[0] = None
     log(f"graded {done}")
+    state_save(now)
 
 
 def circa_backtest(day, max_credits):

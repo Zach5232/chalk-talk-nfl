@@ -22,3 +22,4 @@ __pycache__/
 
 # odds archive: pushed to the private odds-archive repo, never committed here
 archive/
+state/
