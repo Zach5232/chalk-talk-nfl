@@ -4203,10 +4203,12 @@ def watch(minutes, sports):
         games, pulled = load_fair(s)
         state[s] = dict(games=games, pulled=pulled, mids={}, inj=injury_snapshot(s))
     cycle = 0
+    st = {}
     while time.time() < t_end:
         cycle += 1
         now = datetime.now(timezone.utc)
-        st = credits_state(now)
+        if cycle == 1 or cycle % 30 == 0 or st.get("month") != (now - timedelta(days=PLAN_RESET_DAY - 1)).strftime("%Y-%m"):
+            st = credits_state(now)   # the running count is kept here (and saved on every pull); re-read now and then
         n_alerts = n_quotes = n_edits = 0
         for s in sports:
             S = state[s]
