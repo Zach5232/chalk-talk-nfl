@@ -699,10 +699,14 @@ def _dry_file(path):
     return os.path.join(DRY_DIR, path.replace("/", "__") + ".json")
 
 
+DB_READS = [0]   # database reads this run (logged with each cycle)
+
+
 def fs_get(path):
     if DRY:
         f = _dry_file(path)
         return json.load(open(f)) if os.path.exists(f) else None
+    DB_READS[0] += 1
     r = requests.get(doc_url(path), headers={"Authorization": f"Bearer {token()}"}, timeout=30)
     if r.status_code == 404:
         return None
@@ -715,6 +719,7 @@ STATE_FILE = os.environ.get("SCAN_STATE_FILE", "state/plays.json.gz")
 STATE_MAX_AGE_H = 12          # an older memory file is ignored (fall back to reading the database)
 STATE_KEEP_H = 30             # plays kept in memory: games that started in the last 30 h, and everything later
 PLAYSTORE = {}                # play id -> doc, everything written or read this run
+STATE_EXTRA = {}              # from the memory file: last credit count and fair lines (used if the database is down)
 TOUCHED = set()               # plays written this run (copied to the odds archive at save time)
 STATE_OK = [False]            # memory loaded (or seeded from the database) -- only then is it saved back
 
@@ -746,7 +751,12 @@ def state_load(now=None):
             log(f"scanner memory is {(now - saved).total_seconds() / 3600:.0f}h old: reading the database instead")
             return False
         PLAYSTORE.update(st["plays"])
-        newer = fs_recent("scan_plays", "_upd", (saved - timedelta(minutes=10)).isoformat())
+        STATE_EXTRA.update({k: st[k] for k in ("credits", "fair") if k in st})
+        try:
+            newer = fs_recent("scan_plays", "_upd", (saved - timedelta(minutes=10)).isoformat())
+        except Exception as e:  # noqa: BLE001 -- database read limit: memory alone is enough to run
+            log(f"scanner memory: database unreadable ({type(e).__name__}), running on memory alone")
+            newer = []
         for x in newer:
             PLAYSTORE[x["_id"]] = {k: v for k, v in x.items() if k != "_id"}
         STATE_OK[0] = True
@@ -780,7 +790,10 @@ def state_save(now=None):
         os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
         tmp = STATE_FILE + ".tmp"
         with gzip.open(tmp, "wt") as fh:
-            json.dump({"saved_at": now.isoformat(), "plays": keep}, fh, default=str, separators=(",", ":"))
+            json.dump({"saved_at": now.isoformat(), "plays": keep,
+                       "credits": dict(LAST_CREDITS) or STATE_EXTRA.get("credits") or {},
+                       "fair": {**(STATE_EXTRA.get("fair") or {}), **_clean(FAIR_CACHE)}},
+                      fh, default=str, separators=(",", ":"))
         os.replace(tmp, STATE_FILE)
     except Exception as e:  # noqa: BLE001
         log(f"scanner memory save failed: {type(e).__name__}")
@@ -856,6 +869,7 @@ def fs_recent(collection, field, since_iso):
             break
         time.sleep(wait)
     r.raise_for_status()
+    DB_READS[0] += max(1, len(r.json()))
     return [{"_id": x["document"]["name"].rsplit("/", 1)[-1],
              **{k: _unval(v) for k, v in x["document"].get("fields", {}).items()}}
             for x in r.json() if "document" in x]
@@ -868,8 +882,16 @@ def play_id(p, event_id):
 
 
 # ---------------- credits ----------------
+LAST_CREDITS = {}   # the latest credit count this run saw or saved (used when the database can't be read)
+
+
 def credits_state(now):
-    st = fs_get("scan_state/credits") or {}
+    try:
+        st = fs_get("scan_state/credits") or {}
+    except Exception as e:  # noqa: BLE001 -- database read limit: keep going on the last known count
+        st = dict(LAST_CREDITS) or dict(STATE_EXTRA.get("credits") or {})
+        st.setdefault("used", ACCOUNT_USED[0]); st.setdefault("days", {})
+        log(f"credits: database unreadable ({type(e).__name__}), using the last known count {st.get('used')}")
     month = (now - timedelta(days=PLAN_RESET_DAY - 1)).strftime("%Y-%m")   # billing month: the 2nd to the 1st
     if st.get("month") != month:
         st = dict(month=month, used=0, days={})
@@ -905,6 +927,7 @@ def charge(st, now, cost):
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     st["days"] = {k: v for k, v in st["days"].items() if k >= (now - timedelta(days=10)).strftime("%Y-%m-%d")}
     st["days"][today] = st["days"].get(today, 0) + cost
+    LAST_CREDITS.clear(); LAST_CREDITS.update(st)
     fs_set("scan_state/credits", st)
 
 
@@ -3917,8 +3940,16 @@ def fair_doc(sport):
     return d
 
 
+FAIR_CACHE = {}   # sport -> {"games", "pulled"}: saved in the memory file too
+
+
 def load_fair(sport):
-    d = fair_doc(sport)
+    try:
+        d = fair_doc(sport)
+    except Exception as e:  # noqa: BLE001 -- database read limit: last saved lines from memory (or a fresh pull)
+        d = (STATE_EXTRA.get("fair") or {}).get(sport) or {}
+        log(f"[{sport}] fair lines: database unreadable ({type(e).__name__}), {len(d.get('games') or {})} game(s) from memory")
+    FAIR_CACHE[sport] = {"games": d.get("games") or {}, "pulled": d.get("pulled")}
     return d.get("games") or {}, d.get("pulled")
 
 
@@ -3936,6 +3967,7 @@ def _clean(v):
 def save_fair(sport, games, pulled, mids):
     """Saves a sport's fair lines. A failed save is logged, never fatal: the loop keeps its lines in memory."""
     slim = {k: {kk: vv for kk, vv in g.items() if kk not in ("raw", "exviews")} for k, g in games.items()}
+    FAIR_CACHE[sport] = {"games": slim, "pulled": pulled}
     doc = dict(games_json=json.dumps(_clean(slim), default=str, separators=(",", ":")), pulled=pulled,
                mids=json.dumps(_clean(mids), default=str))
     try:
@@ -4477,7 +4509,7 @@ def watch(minutes, sports):
         if cycle % 30 == 0:
             state_save()   # a cancelled run still leaves a recent memory behind
         log(f"cycle {cycle}: {n_quotes} exchange prices checked, {n_alerts} alert(s), {n_edits} status update(s); "
-            f"credits {st['used']}/{CREDIT_CAP}")
+            f"credits {st['used']}/{CREDIT_CAP}; database reads this run {DB_READS[0]}")
         time.sleep(max(0, min(CYCLE_S, t_end - time.time())))
     state_save()
     try:   # free (ESPN finals): tonight's finished games are graded before the run ends
