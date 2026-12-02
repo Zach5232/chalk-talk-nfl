@@ -178,7 +178,7 @@ SWEEP_WITHIN_H = 6                                             # ... i.e. start 
 EMPTY_RETRY_MIN = 90       # a sport with no known upcoming games re-pulls this often (an empty pull can be a glitch)
 MIN_PULL_GAP_MIN = 15
 STEAM_MOVE = 0.015          # an exchange's two-sided mid moving this much in a minute = a line move (logged; who leads is measured, not assumed)
-STEAM_PULL_GAP_MIN = 5      # ... -> re-price the sportsbooks within minutes (paper test: are any books still behind?)
+STEAM_PULL_GAP_MIN = 10      # ... -> re-price the sportsbooks within minutes (paper test: are any books still behind?)
 STEAM_TAG_MIN = 6           # plays found this soon after an exchange move are tagged (paper test)
 FINAL_CLOSE_MIN = 5        # a close taken more than this before the start is re-taken once within it
 CLOSE_WINDOW_MIN = 12       # closing-line pull this close to the start (and any later pre-game pull updates it)
@@ -1042,6 +1042,7 @@ ALT_WINDOW_BY = {}
 SOCCER_ALT_BOOKS = ["pinnacle", "novig", "fanduel", "betrivers", "ballybet", "betmgm", "betonlineag", "williamhill_us",
                     "kalshi", "polymarket"]
 SOCCER_ALT_WINDOW_H, SOCCER_ALT_REFRESH_MIN = 3, 60
+ALT_FORCE_MIN = 30   # credit budget (Dec 2): a game's alternates are re-priced on demand at most every 30 min (was 10)
 ALT_WINDOW_H = 6           # only games starting within this many hours (when alerts post)
 ALT_REFRESH_MIN = 60       # paper test (owner, Nov 29): more snapshots per game
 ALT_Q, ALT_Q_AT = {}, {}   # sport -> {(gid, kind, side, line, book): odds} from alternate pulls (kept apart from BOOK_Q)
@@ -1257,8 +1258,8 @@ def pull_alts(sport, S, now, st):
             continue
         last = S["alt_at"].get(gid)
         forced = gid in S.get("alt_force", set())
-        if forced:   # an exchange price on this game looked like value: re-price it now (at most every 10 min)
-            if last and (now - datetime.fromisoformat(last)).total_seconds() < STALE_FAIR_MIN * 60:
+        if forced:   # a price looked like value / Pinnacle moved: re-price now, but at most every ALT_FORCE_MIN per game
+            if last and (now - datetime.fromisoformat(last)).total_seconds() < ALT_FORCE_MIN * 60:
                 continue
         elif not (now < st_ < now + timedelta(hours=SOCCER_ALT_WINDOW_H if soc else ALT_WINDOW_BY.get(sport, ALT_WINDOW_H))):
             continue
