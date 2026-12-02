@@ -33,6 +33,8 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}   # write access to the owner's PRIVATE odds-archive repo only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -79,6 +81,18 @@ jobs:
           else
             python3 scan/scan.py $MODE
           fi
+      - name: Push this run's odds archive to the private repo (paid odds never go in this public repo)
+        if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('archive/**') != '' }}
+        run: |
+          set -e
+          git clone -q --depth 1 "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/odds-archive.git" /tmp/oa
+          cp -r archive/. /tmp/oa/
+          cd /tmp/oa
+          git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
+          git add -A
+          git commit -qm "odds archive: run ${{ github.run_id }}" || exit 0
+          for i in 1 2 3 4; do git pull -q --rebase origin HEAD && git push -q origin HEAD && break || sleep $((i * 10)); done
+          echo "archive pushed"
       - name: Start the next watch loop
         if: ${{ success() && (inputs.mode == 'watch' || (github.event_name == 'schedule' && github.event.schedule != '5 12 * * *' && github.event.schedule != '35 13 * * *' && github.event.schedule != '35 14 * * *')) && (inputs.minutes == '' || inputs.minutes == null) }}
         env:

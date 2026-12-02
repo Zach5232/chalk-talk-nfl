@@ -1156,6 +1156,7 @@ def pull_alts(sport, S, now, st):
         c = int(r.headers.get("x-requests-last") or 2)
         cost += c
         charge(st, now, c)
+        archive(sport, "alt", r.json(), now)
         rows = alt_rows(r.json(), three_way=soc)
         if not any(x["book"] == SHARP for v in rows.values() for x in v) and soc:
             continue          # soccer: no Pinnacle alternates, nothing to price against (US sports: other ladders still count)
@@ -1293,6 +1294,7 @@ def pull(sport, now, st, reason):
         c = int(r.headers.get("x-requests-last") or 0)
         cost += c
         evs = r.json()
+        archive(sport, "main", evs, now)
         for e in evs:
             e["_okey"] = ok
         events += evs
@@ -1987,6 +1989,38 @@ def exchange_quotes(sport, games, ml_only=False):
 
 
 EXVIEW_MAX_MIN = 10
+ARCHIVE_DIR = os.environ.get("SCAN_ARCHIVE_DIR", "archive")   # every pull, kept for backtests (pushed to a PRIVATE repo)
+ARCHIVE_EX_EVERY_MIN = 5
+_ARCH_EX_AT = {}
+
+
+def archive(sport, kind, payload, now=None):
+    """Append one raw pull to archive/<date>/<sport>_<kind>_<run>.jsonl.gz. Never fatal. The workflow pushes the folder
+    to the owner's private odds-archive repo (paid odds never go in this public repo)."""
+    if DRY or not ARCHIVE_DIR:
+        return
+    try:
+        import gzip
+        now = now or datetime.now(timezone.utc)
+        d = os.path.join(ARCHIVE_DIR, now.strftime("%Y-%m-%d"))
+        os.makedirs(d, exist_ok=True)
+        run = os.environ.get("GITHUB_RUN_ID", "local")
+        with gzip.open(os.path.join(d, f"{sport}_{kind}_{run}.jsonl.gz"), "at") as fh:
+            fh.write(json.dumps({"t": now.isoformat(), "sport": sport, "kind": kind, "data": payload},
+                                separators=(",", ":"), default=str) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def archive_exchanges(sport, quotes_, now):
+    """Every ARCHIVE_EX_EVERY_MIN minutes: every exchange price the scanner saw (venue, game, market, side, line,
+    price, size at price, venue start time)."""
+    if (now - _ARCH_EX_AT.get(sport, now - timedelta(days=1))).total_seconds() < ARCHIVE_EX_EVERY_MIN * 60:
+        return
+    _ARCH_EX_AT[sport] = now
+    archive(sport, "exchange", [[x["book"], x["gid"], x["g"].get("home"), x["g"].get("away"), x["g"].get("start"),
+                                 x["kind"], x["side"], x["line"], round(x["prob"], 5), x.get("size"), x.get("start")]
+                                for x in quotes_], now)
 FEED_AGE = {}   # (sport, book) -> minutes old at pull time
 FEED_AGE_LOGGED = {}
 
@@ -4102,6 +4136,8 @@ def watch(minutes, sports):
                 reasons.append("closing line")   # the close was taken early: once more, minutes before the start
             full = cycle % FULL_EVERY == 1
             q = exchange_quotes(s, S["games"], ml_only=not full) if upcoming else []
+            if q and full:
+                archive_exchanges(s, q, now)
             n_quotes += len(q)
             exchange_mids(S["games"], q, now)
             try:
