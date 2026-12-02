@@ -167,7 +167,7 @@ def bet_size(usd):
     return max(1, round(usd))
 HOURS_AHEAD = 24
 CREDIT_CAP = int(os.environ.get("SCAN_CREDIT_CAP", "19000"))   # of the plan's 20k (owner, Nov 29: collect all the data we can before the reset; 1k kept for the other models)
-PLAN_RESET_DAY = 2   # the Odds API plan renews on the 2nd
+PLAN_RESET_DAY = 1   # the Odds API plan renews on the 1st (owner confirmed Dec 2)
 CYCLE_S = 60               # moneylines every minute (free) ...
 FULL_EVERY = 3             # ... spreads and totals every 3rd cycle
 STALE_FAIR_MIN = 10        # an exchange play against a fair line older than this is confirmed by a pull first
