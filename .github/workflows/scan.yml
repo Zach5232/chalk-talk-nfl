@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}   # write access to the owner's PRIVATE odds-archive repo only
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}   # write access to the owner's PRIVATE NHL-Model repo (odds-archive branch)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -84,14 +84,22 @@ jobs:
       - name: Push this run's odds archive to the private repo (paid odds never go in this public repo)
         if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('archive/**') != '' }}
         run: |
+          # private NHL-Model repo, its own 'odds-archive' branch (no workflows there run on push: zero Actions minutes)
           set -e
-          git clone -q --depth 1 "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/odds-archive.git" /tmp/oa
+          URL="https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git"
+          if git ls-remote --exit-code --heads "$URL" odds-archive >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch odds-archive --single-branch "$URL" /tmp/oa
+          else
+            mkdir /tmp/oa && cd /tmp/oa && git init -q -b odds-archive && git remote add origin "$URL"
+            printf '# Odds archive\nEvery scanner pull (paid odds feed + exchange prices), for backtests. Private: never publish.\n' > README.md
+            cd - >/dev/null
+          fi
           cp -r archive/. /tmp/oa/
           cd /tmp/oa
           git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
           git add -A
           git commit -qm "odds archive: run ${{ github.run_id }}" || exit 0
-          for i in 1 2 3 4; do git pull -q --rebase origin HEAD && git push -q origin HEAD && break || sleep $((i * 10)); done
+          for i in 1 2 3 4; do (git pull -q --rebase origin odds-archive 2>/dev/null || true) && git push -q origin HEAD:odds-archive && break || sleep $((i * 10)); done
           echo "archive pushed"
       - name: Start the next watch loop
         if: ${{ success() && (inputs.mode == 'watch' || (github.event_name == 'schedule' && github.event.schedule != '5 12 * * *' && github.event.schedule != '35 13 * * *' && github.event.schedule != '35 14 * * *')) && (inputs.minutes == '' || inputs.minutes == null) }}
