@@ -52,6 +52,7 @@ jobs:
           SCAN_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.post || 'true' }}
           SCAN_SPORTS: ${{ inputs.sports }}
           SCAN_PAPER: 'true'   # owner: Discord silent while we test on paper (set to 'false' to post again)
+          SCAN_GRADE_FULL: ${{ github.event.schedule == '5 12 * * *' && '1' || '' }}   # 4-day grading sweep once a morning
         run: |
           MODE="${{ inputs.mode }}"
           if [ -z "$MODE" ]; then
@@ -111,5 +112,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep 1800
+          sleep 3600   # a failed start is usually the database's daily read limit: wait an hour, not 30 min
           gh workflow run scan.yml --repo "${{ github.repository }}" --ref master -f mode=watch

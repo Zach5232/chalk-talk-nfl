@@ -4989,7 +4989,8 @@ def health_report(now):
 
 def grade():
     now = datetime.now(timezone.utc)
-    plays = [p for p in fs_recent("scan_plays", "start", (now - timedelta(days=3)).isoformat()) if not p.get("result")
+    back = timedelta(days=4) if os.environ.get("SCAN_GRADE_FULL") else timedelta(hours=36)   # database read budget
+    plays = [p for p in fs_recent("scan_plays", "start", (now - back).isoformat()) if not p.get("result")
              and p.get("kind") != "future"
              and datetime.fromisoformat(p["start"]) < now - timedelta(hours=float(os.environ.get("SCAN_GRADE_AFTER_H") or 4))]
     cache, done = {}, 0
@@ -5707,10 +5708,8 @@ def main():
     if a.mode == "paperreport":   # the paper test: every logged play, sliced -- wins vs price-implied (counts / % only)
         now = datetime.now(timezone.utc)
         since = os.environ.get("SCAN_SINCE") or (now - timedelta(days=int(os.environ.get("SCAN_DAYS") or os.environ.get("SCAN_SPORTS") or 3))).isoformat()
-        ps = [x for x in fs_recent("scan_plays", "start", since)
-              if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")
-              and x.get("kind") != "future"]
-        allp = [x for x in fs_recent("scan_plays", "start", since) if x.get("kind") != "future"]
+        allp = [x for x in fs_recent("scan_plays", "start", since) if x.get("kind") != "future"]   # one read pass
+        ps = [x for x in allp if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")]
         old = [x for x in allp if datetime.fromisoformat(x["start"]) < now - timedelta(hours=6)]
         cnt = {}
         for x in old:
