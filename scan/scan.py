@@ -2225,6 +2225,79 @@ def novig_live_views(sport, games, quotes_):
     return n
 
 
+ARB_LOG = {}            # (sport, gid, kind, sides/lines, venues) -> first seen, last seen, best margin, size
+ARB_STATS = {}          # sport -> counters for the hourly log line
+ARB_LOGGED_AT = {}
+
+
+def price_gaps(sport, quotes_, games, now):
+    """Paper scan (owner: 'try them all'): prices that cross between venues after fees.
+    arb    = both sides of the same market at different venues cost under 100% (a locked profit), and
+    middle = two different numbers (spread / total) where both bets can win, at a small combined cost.
+    Exchanges' live prices plus the sportsbooks' prices from the latest pull. Logged to the private archive with
+    how long each lasted and how much money was available; the run log gets counts only."""
+    if SPORTS[sport].get("three_way"):
+        return      # soccer moneylines have a draw: home vs away alone is never an arb
+    best = {}   # (gid, kind, line, side) -> (decimal after fees, venue, size)
+    for x in quotes_:
+        if x["side"] not in ("a", "b") or x["kind"] not in ("h2h", "spread", "total"):
+            continue
+        d_ = 1 + payout(x["odds"], x["book"], sport)
+        k = (x["gid"], x["kind"], x["line"], x["side"])
+        if k not in best or d_ > best[k][0]:
+            best[k] = (d_, x["book"], x.get("size"))
+    for (gid, kind, side, line, book), odds in (BOOK_Q.get(sport) or {}).items():
+        if side not in ("a", "b") or kind not in ("h2h", "spread", "total") or book in LOG_ONLY_BOOKS:
+            continue
+        d_ = 1 + payout(odds, book, sport)
+        k = (gid, kind, line, side)
+        if k not in best or d_ > best[k][0]:
+            best[k] = (d_, book, None)
+    found = []
+    by = {}
+    for (gid, kind, line, side), v in best.items():
+        by.setdefault((gid, kind), {}).setdefault(side, {})[line] = v
+    for (gid, kind), sides in by.items():
+        A, B = sides.get("a", {}), sides.get("b", {})
+        for la, (da, va, sa) in A.items():
+            for lb, (db, vb, sb) in B.items():
+                if va == vb:
+                    continue
+                cost = 1 / da + 1 / db          # stake split so either side returns 1 unit
+                if la == lb or kind == "h2h":
+                    if cost < 0.999:
+                        found.append(("arb", gid, kind, la, lb, va, vb, 1 - cost, sa, sb))
+                else:
+                    # spread: a = home at handicap la, b = away at handicap lb (home view): both win if la > lb
+                    # total: a = over la, b = under lb: both win if la < lb
+                    win = (la - lb) if kind == "spread" else (lb - la)
+                    if win > 0 and cost < 1.02:
+                        found.append(("middle", gid, kind, la, lb, va, vb, 1 - cost, sa, sb))
+    st = ARB_STATS.setdefault(sport, {"arb": 0, "middle": 0, "arb_best": 0.0})
+    live = set()
+    for f in found:
+        key = (sport,) + f[1:7]
+        live.add(key)
+        e = ARB_LOG.get(key)
+        if e is None:
+            g = games.get(f[1]) or {}
+            ARB_LOG[key] = e = dict(type=f[0], sport=sport, gid=f[1], home=g.get("home"), away=g.get("away"),
+                                    start=g.get("start"), kind=f[2], line_a=f[3], line_b=f[4], venue_a=f[5],
+                                    venue_b=f[6], first=now.isoformat(), best=round(f[7], 4), size_a=f[8], size_b=f[9])
+            st[f[0]] += 1
+            if f[0] == "arb":
+                st["arb_best"] = max(st["arb_best"], f[7])
+        e["last"] = now.isoformat()
+        e["best"] = max(e["best"], round(f[7], 4))
+    for key in [k for k in ARB_LOG if k[0] == sport and k not in live]:   # gone: archive it with how long it lasted
+        e = ARB_LOG.pop(key)
+        e["lasted_min"] = round((datetime.fromisoformat(e["last"]) - datetime.fromisoformat(e["first"])).total_seconds() / 60, 1)
+        archive(sport, "gaps", [e], now)
+    if time.time() - ARB_LOGGED_AT.get(sport, 0) > 3600 and (st["arb"] or st["middle"]):
+        ARB_LOGGED_AT[sport] = time.time()
+        log(f"[{sport}] price gaps (paper): {st['arb']} arb(s) seen, best {st['arb_best']:.1%}; {st['middle']} cheap middle(s)")
+
+
 def ml_mid(quotes_, gid):
     """Exchange consensus P(home) for a game from free moneyline quotes (average of each venue's two asks)."""
     by = {}
@@ -4252,6 +4325,10 @@ def watch(minutes, sports):
                 novig_live_views(s, S["games"], q)
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                price_gaps(s, q, S["games"], now)
+            except Exception as e:  # noqa: BLE001
+                log(f"[{s}] price gaps: {type(e).__name__}: {str(e)[:80]}")
             note_disagreements(s, q)
             # line moves since the last pull
             moved = []
