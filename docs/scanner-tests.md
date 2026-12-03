@@ -69,11 +69,11 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 ## G. Data and plumbing
 | # | Item | Status |
 |---|---|---|
-| G1 | Odds archive (every pull, alternates, exchange prices + size every 5 min, play log) → NHL-Model `odds-archive` | ⏳ first push 3:20 AM Dec 2 |
-| G2 | Scanner memory in NHL-Model `scanner-state` (no database reads to remember) | ⏳ first check 3:20 AM Dec 2 |
+| G1 | Odds archive (every pull, alternates, exchange prices + size every ~3 min, play log, line moves) → NHL-Model `odds-archive` | ✅ live Dec 2 |
+| G2 | Scanner memory in NHL-Model `scanner-state` (no database reads to remember; runs even if the database is maxed out) | ✅ live Dec 2 (~55 reads per run) |
 | G3 | Database read budget (grading 20h, credits every 30 cycles, report reads once) | ✅ |
 | G4 | Grading audit | ✅ clean |
-| G5 | Reports read from the archive instead of the database | To do |
+| G5 | Reports read from the archive instead of the database | ✅ Dec 3 (falls back to the database for windows before Dec 2) |
 
 ## H. Waiting on the owner
 - Historical download for CBB + NBA main lines (~5,000 credits) — not approved yet
