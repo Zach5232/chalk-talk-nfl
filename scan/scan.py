@@ -955,7 +955,10 @@ def can_spend(st, now, cost=3):
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     spent_today = st["days"].get(today, 0)
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
-    return spent_today + cost <= max(allowance, 12)
+    # pace the day (Dec 3): the US evening slate is where most games are -- don't let morning / soccer pulls use it up
+    h = now.astimezone(ET).hour
+    share = 0.35 if h < 15 else 0.6 if h < 19 else 1.0
+    return spent_today + cost <= max(allowance * share, 12)
 
 
 ACCOUNT_USED = [0]   # the Odds API's own count for the month (every key use), from its response headers
@@ -2313,11 +2316,15 @@ def price_gaps(sport, quotes_, games, now):
     for x in quotes_:
         if x["side"] not in ("a", "b") or x["kind"] not in ("h2h", "spread", "total"):
             continue
+        if x.get("size") is not None and x["size"] < MIN_SIZE_USD:
+            continue      # $0 / tiny on offer: not a price anyone can actually get
         d_ = 1 + payout(x["odds"], x["book"], sport)
         k = (x["gid"], x["kind"], x["line"], x["side"])
         if k not in best or d_ > best[k][0]:
             best[k] = (d_, x["book"], x.get("size"))
-    for (gid, kind, side, line, book), odds in (BOOK_Q.get(sport) or {}).items():
+    bq_at = BOOK_Q_AT.get(sport)
+    fresh_books = bool(bq_at) and (now - bq_at).total_seconds() <= 300   # an old sportsbook price makes a fake "arb"
+    for (gid, kind, side, line, book), odds in ((BOOK_Q.get(sport) or {}).items() if fresh_books else []):
         if side not in ("a", "b") or kind not in ("h2h", "spread", "total") or book in LOG_ONLY_BOOKS:
             continue
         d_ = 1 + payout(odds, book, sport)
@@ -4458,7 +4465,7 @@ def watch(minutes, sports):
             # exchange prices that clear the bar
             found, stale = [], []
             for x in q:
-                if x["size"] and x["size"] < MIN_SIZE_USD:
+                if x["size"] is not None and x["size"] < MIN_SIZE_USD:
                     continue
                 p = evaluate(s, x["g"], x["kind"], x["side"], x["line"], x["book"], x["odds"], now, x["prob"], allow_test=True)
                 if not p:
@@ -4496,7 +4503,7 @@ def watch(minutes, sports):
                     # re-check the exchange prices against the fresh line
                     q = exchange_quotes(s, S["games"])
                     for x in q:
-                        if x["size"] and x["size"] < MIN_SIZE_USD:
+                        if x["size"] is not None and x["size"] < MIN_SIZE_USD:
                             continue
                         p = evaluate(s, x["g"], x["kind"], x["side"], x["line"], x["book"], x["odds"], now, x["prob"], allow_test=True)
                         if p:
@@ -6497,7 +6504,7 @@ def main():
                 found = list(plays)
                 for x in exchange_quotes(s, games):
                     p = evaluate(s, x["g"], x["kind"], x["side"], x["line"], x["book"], x["odds"], now, x["prob"], allow_test=True)
-                    if p and not (x["size"] and x["size"] < MIN_SIZE_USD):
+                    if p and not (x["size"] is not None and x["size"] < MIN_SIZE_USD):
                         found.append((x["gid"], x["g"], p, x["size"]))
                 log(f"[{s}] {record(found, seen, now)} alert(s)")
         return
