@@ -50,6 +50,15 @@ jobs:
           else
             echo "no memory yet: this run reads the database once and saves one"
           fi
+      - name: Reports read the private archive instead of the database (only the days they need)
+        if: ${{ env.ARCHIVE_TOKEN != '' && contains(fromJSON('["paperreport","gradenow","movesreport","variants","calib"]'), inputs.mode) }}
+        continue-on-error: true
+        run: |
+          N="${{ inputs.sports }}"; case "$N" in ''|*[!0-9]*) N=10 ;; esac
+          DIRS=""; for i in $(seq 0 $((N + 1))); do DIRS="$DIRS $(date -u -d "-$i day" +%Y-%m-%d)"; done
+          git clone -q --depth 1 --filter=blob:none --sparse --branch odds-archive \
+            "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git" oa
+          cd oa && git sparse-checkout set $DIRS && echo "archive days: $(ls -d 2* 2>/dev/null | wc -l)"
       - name: Run
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}

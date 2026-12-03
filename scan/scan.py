@@ -700,6 +700,7 @@ def _dry_file(path):
 
 
 DB_READS = [0]   # database reads this run (logged with each cycle)
+DB_WRITES = [0]  # database writes this run
 
 
 def fs_get(path):
@@ -767,6 +768,50 @@ def state_load(now=None):
         return False
 
 
+ARCHIVE_READ_DIR = os.environ.get("SCAN_ARCHIVE_READ", "oa")   # report runs: the private archive, checked out here
+
+
+def _archive_rows(kind_glob, since_iso):
+    import gzip, glob
+    out = []
+    day0 = since_iso[:10]
+    for f in sorted(glob.glob(os.path.join(ARCHIVE_READ_DIR, "*", kind_glob))):
+        if os.path.basename(os.path.dirname(f)) < (datetime.fromisoformat(since_iso) - timedelta(days=1)).strftime("%Y-%m-%d"):
+            continue
+        with gzip.open(f, "rt") as fh:
+            for line in fh:
+                try:
+                    out += json.loads(line).get("data") or []
+                except ValueError:
+                    pass
+    return out
+
+
+def report_plays(since_iso):
+    """Plays for a report: from the private archive when it covers the whole window (no database reads), else the
+    database. Latest version of each play wins."""
+    import glob
+    days = sorted(os.path.basename(d) for d in glob.glob(os.path.join(ARCHIVE_READ_DIR, "2*")))
+    if days and days[0] <= (datetime.fromisoformat(since_iso) - timedelta(days=1)).strftime("%Y-%m-%d"):
+        best = {}
+        for x in _archive_rows("plays_log_*.jsonl.gz", since_iso):
+            k = x.get("_id")
+            if k and (k not in best or (x.get("_upd") or "") >= (best[k].get("_upd") or "")):
+                best[k] = x
+        xs = [x for x in best.values() if (x.get("start") or "") >= since_iso]
+        log(f"report: {len(xs)} plays from the private archive (no database reads)")
+        return xs
+    return fs_recent("scan_plays", "start", since_iso)
+
+
+def report_moves(since_iso):
+    import glob
+    days = sorted(os.path.basename(d) for d in glob.glob(os.path.join(ARCHIVE_READ_DIR, "2*")))
+    if days and days[0] <= since_iso[:10] and glob.glob(os.path.join(ARCHIVE_READ_DIR, "*", "*_moves_*.jsonl.gz")):
+        return [x for x in _archive_rows("*_moves_*.jsonl.gz", since_iso) if (x.get("t") or "") >= since_iso]
+    return fs_recent("scan_moves", "t", since_iso)
+
+
 def plays_since(start_iso):
     """Plays whose game starts at/after start_iso: from memory when it's loaded, else one database read (which then
     seeds the memory)."""
@@ -804,6 +849,7 @@ def state_save(now=None):
 
 def fs_update(path, fields):
     """Write only these fields (the rest of the document is left as is) -- safe from a stale copy."""
+    DB_WRITES[0] += 1
     fields = dict(fields, _upd=datetime.now(timezone.utc).isoformat()) if path.startswith("scan_plays/") else fields
     _store(path, fields, merge=True)
     if DRY:
@@ -820,6 +866,7 @@ def fs_update(path, fields):
 
 
 def fs_set(path, data):
+    DB_WRITES[0] += 1
     if path.startswith("scan_plays/"):
         data = dict(data, _upd=datetime.now(timezone.utc).isoformat())
         _store(path, data)
@@ -2113,7 +2160,7 @@ def exchange_quotes(sport, games, ml_only=False):
 
 EXVIEW_MAX_MIN = 10
 ARCHIVE_DIR = os.environ.get("SCAN_ARCHIVE_DIR", "archive")   # every pull, kept for backtests (pushed to a PRIVATE repo)
-ARCHIVE_EX_EVERY_MIN = 5
+ARCHIVE_EX_EVERY_MIN = 2      # every full scan cycle (~3 min): free, just storage
 _ARCH_EX_AT = {}
 
 
@@ -4170,8 +4217,9 @@ def resolve_moves(sport, S, now):
             continue
         cnt[day] = cnt.get(day, 0) + 1
         try:
-            fs_set(f"scan_moves/{ev['sport']}_{ev['gid']}_{ev['kind']}_{ev['line']}_{ev['venue']}_{ev['t'][:16]}".replace(":", "-"),
-                   {k: v for k, v in ev.items() if k != "snap"} | {"others": sorted(ev.get("snap", {}))})
+            doc_ = {k: v for k, v in ev.items() if k != "snap"} | {"others": sorted(ev.get("snap", {}))}
+            fs_set(f"scan_moves/{ev['sport']}_{ev['gid']}_{ev['kind']}_{ev['line']}_{ev['venue']}_{ev['t'][:16]}".replace(":", "-"), doc_)
+            archive(sport, "moves", [doc_], now)
         except Exception:  # noqa: BLE001
             pass
     S["moves"] = keep
@@ -4510,7 +4558,7 @@ def watch(minutes, sports):
         if cycle % 30 == 0:
             state_save()   # a cancelled run still leaves a recent memory behind
         log(f"cycle {cycle}: {n_quotes} exchange prices checked, {n_alerts} alert(s), {n_edits} status update(s); "
-            f"credits {st['used']}/{CREDIT_CAP}; database reads this run {DB_READS[0]}")
+            f"credits {st['used']}/{CREDIT_CAP}; database reads this run {DB_READS[0]}, writes {DB_WRITES[0]}")
         time.sleep(max(0, min(CYCLE_S, t_end - time.time())))
     state_save()
     try:   # free (ESPN finals): tonight's finished games are graded before the run ends
@@ -5845,7 +5893,7 @@ def main():
         return
     if a.mode == "variants":   # every fair-line version vs actual results (counts / percentages only)
         now = datetime.now(timezone.utc)
-        ps = [x for x in fs_recent("scan_plays", "start", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
+        ps = [x for x in report_plays((now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
               if x.get("result") in ("win", "loss") and x.get("fv") and not x.get("superseded")
               and x.get("kind") in ("h2h", "spread", "total")]
         print(f"variants vs results: {len(ps)} graded plays")
@@ -5872,7 +5920,7 @@ def main():
         return
     if a.mode == "movesreport":   # who moves first, and whose moves the close agrees with -- from our own data
         now = datetime.now(timezone.utc)
-        mv = fs_recent("scan_moves", "t", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 3))).isoformat())
+        mv = report_moves((now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 3))).isoformat())
         print(f"line moves logged: {len(mv)} (close = every OTHER book and exchange, all 1x -- no venue favoured)")
         # results: did the side each move went toward win more often than the pre-move price said?
         cache = {}
@@ -5928,7 +5976,7 @@ def main():
     if a.mode == "paperreport":   # the paper test: every logged play, sliced -- wins vs price-implied (counts / % only)
         now = datetime.now(timezone.utc)
         since = os.environ.get("SCAN_SINCE") or (now - timedelta(days=int(os.environ.get("SCAN_DAYS") or os.environ.get("SCAN_SPORTS") or 3))).isoformat()
-        allp = [x for x in fs_recent("scan_plays", "start", since) if x.get("kind") != "future"]   # one read pass
+        allp = [x for x in report_plays(since) if x.get("kind") != "future"]   # one read pass (archive when it can)
         ps = [x for x in allp if x.get("result") in ("win", "loss", "push") and x.get("p_fair") and not x.get("superseded")]
         old = [x for x in allp if datetime.fromisoformat(x["start"]) < now - timedelta(hours=6)]
         cnt = {}
@@ -6169,7 +6217,7 @@ def main():
         return
     if a.mode == "calib":   # results check: predicted win chance vs actual wins (counts and percentages only)
         now = datetime.now(timezone.utc)
-        ps = [x for x in fs_recent("scan_plays", "start", (now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
+        ps = [x for x in report_plays((now - timedelta(days=int(os.environ.get("SCAN_SPORTS") or 10))).isoformat())
               if x.get("result") in ("win", "loss") and x.get("p_fair") and not x.get("superseded")
               and x.get("kind") in ("h2h", "spread", "total")]
         def row(name, xs):
