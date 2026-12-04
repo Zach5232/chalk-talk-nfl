@@ -4464,6 +4464,7 @@ def watch(minutes, sports):
                 S["inj"] = cur          # news stays pending until a pull has priced it
             if news:
                 reasons.append(f"injury news ({len(news)} team(s))")
+                archive(s, "news", [{"t": now.isoformat(), "type": "injury", "teams": sorted(news)}], now)
                 for gid_, g_ in upcoming.items():
                     if any(name_hits(t_, g_["home"]) or name_hits(t_, g_["away"]) or name_hits(g_["home"], t_)
                            or name_hits(g_["away"], t_) for t_ in news):
@@ -4473,6 +4474,8 @@ def watch(minutes, sports):
                     snap, gch = goalie_changes(S.get("goalies"), upcoming)
                     if gch:
                         reasons.append(f"goalie news ({len(gch)} game(s))")
+                        archive(s, "news", [{"t": now.isoformat(), "type": "goalie",
+                                             "games": sorted(str(x) for x in gch) if isinstance(gch, (list, set, tuple)) else str(gch)}], now)
                         for x_ in (gch if isinstance(gch, (list, set, tuple)) else []):
                             if isinstance(x_, str) and x_ in upcoming:
                                 S.setdefault("news_at", {})[x_] = now.isoformat()
