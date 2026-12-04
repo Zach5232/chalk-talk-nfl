@@ -172,7 +172,11 @@ CYCLE_S = 60               # moneylines every minute (free) ...
 FULL_EVERY = 3             # ... spreads and totals every 3rd cycle
 STALE_FAIR_MIN = 10        # an exchange play against a fair line older than this is confirmed by a pull first
 MOVE_TRIGGER = 0.025
-BASE_GAP_MIN = 180
+BASE_GAP_MIN = 600         # option A (owner, Dec 4): one early look per sport, then credits go to the hot windows
+HOT_WINDOW_H = 1.5         # last 90 min before a start: sportsbooks / Pinnacle re-pulled every HOT_GAP_MIN
+HOT_GAP_MIN = 15
+MOVE_WINDOW_H = 3          # exchange-move / confirm re-pricing only for games starting within this
+MORNING_WINDOWS = {"ncaab": (9, 11, 20)}   # (from ET hour, to ET hour, every N min): owner's 9-11 AM CBB line-move window
 SWEEP_GAP_MIN = int(os.environ.get("SWEEP_GAP_MIN", "30"))   # re-pull sportsbooks this often when games are close ...
 SWEEP_WITHIN_H = 6                                             # ... i.e. start within this many hours
 EMPTY_RETRY_MIN = 90       # a sport with no known upcoming games re-pulls this often (an empty pull can be a glitch)
@@ -1085,7 +1089,7 @@ def odds_keys(sport, key):
 # ---------------- alternate lines (per game, Pinnacle's own alternates as the fair price) ----------------
 ALT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls"}
 TT_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab"}   # team totals (paper test): logged and graded, never posted
-ALT_REFRESH_BY = {"ncaab": 90}                         # college basketball: many games -- every 90 min
+ALT_REFRESH_BY = {"ncaab": 60}                         # college basketball: many games -- every 60 min
 ALT_WINDOW_BY = {}
 # soccer extras (per game, near kickoff): spreads + alternate spreads / totals + draw no bet, half-goal lines (no
 # pushes) and DNB only. Pinnacle prices all of them; Kalshi / Polymarket join the books (they list goal spreads).
@@ -1093,8 +1097,8 @@ SOCCER_ALT_BOOKS = ["pinnacle", "novig", "fanduel", "betrivers", "ballybet", "be
                     "kalshi", "polymarket"]
 SOCCER_ALT_WINDOW_H, SOCCER_ALT_REFRESH_MIN = 3, 60
 ALT_FORCE_MIN = 30   # credit budget (Dec 2): a game's alternates are re-priced on demand at most every 30 min (was 10)
-ALT_WINDOW_H = 6           # only games starting within this many hours (when alerts post)
-ALT_REFRESH_MIN = 60       # paper test (owner, Nov 29): more snapshots per game
+ALT_WINDOW_H = 2           # option A: alternate ladders only in the last 2 h before a start
+ALT_REFRESH_MIN = 45       # option A: ~2-3 ladders per game in its last 2 h
 ALT_Q, ALT_Q_AT = {}, {}   # sport -> {(gid, kind, side, line, book): odds} from alternate pulls (kept apart from BOOK_Q)
 
 
@@ -4384,11 +4388,15 @@ def watch(minutes, sports):
             age_min = (now - pulled).total_seconds() / 60 if pulled else 1e9
             reasons = []
             soon = [k for k, g in upcoming.items()
-                    if datetime.fromisoformat(g["start"]) < now + timedelta(hours=SWEEP_WITHIN_H)]
+                    if datetime.fromisoformat(g["start"]) < now + timedelta(hours=HOT_WINDOW_H)]
+            mw = MORNING_WINDOWS.get(s)
+            et_h = now.astimezone(ET).hour
             if (age_min >= BASE_GAP_MIN and upcoming) or age_min >= 12 * 60:
                 reasons.append("baseline")
-            elif soon and age_min >= SWEEP_GAP_MIN:   # games within a few hours: sportsbooks re-checked every 30 min
-                reasons.append(f"sweep ({len(soon)} game(s) within {SWEEP_WITHIN_H}h)")
+            elif soon and age_min >= HOT_GAP_MIN:   # option A: the last 90 min before a start, every 15 min
+                reasons.append(f"hot window ({len(soon)} game(s) within {HOT_WINDOW_H:g}h)")
+            elif mw and mw[0] <= et_h < mw[1] and upcoming and age_min >= mw[2]:
+                reasons.append(f"morning window {mw[0]}-{mw[1]} ET")
             elif not upcoming and age_min >= EMPTY_RETRY_MIN:   # an empty pull (or a new day): look again soon
                 reasons.append("no games known -- checking again")
             open_plays = [p for p in seen.values() if p.get("sport") == s and (p.get("alerted") or p.get("shadow"))
@@ -4435,6 +4443,8 @@ def watch(minutes, sports):
             except Exception as e:  # noqa: BLE001
                 log(f"[{s}] venue moves: {type(e).__name__}: {str(e)[:80]}")
                 steam = set()
+            steam = {gid for gid in steam if gid in upcoming
+                     and datetime.fromisoformat(upcoming[gid]["start"]) < now + timedelta(hours=MOVE_WINDOW_H)}
             st_at = S.setdefault("steam_at", {})
             for gid in steam:
                 st_at[gid] = now.isoformat()
@@ -4481,7 +4491,8 @@ def watch(minutes, sports):
                     found.append((x["gid"], x["g"], p, x["size"]))
                 else:   # confirm with a pull only if this price is new (or better than what's logged)
                     old = seen.get(play_id(p, x["gid"]))
-                    if not old or payout(p["odds"], "x", s) > payout(old.get("odds_alerted") or old["odds"], "x", s) + 1e-9:
+                    near = datetime.fromisoformat(x["g"]["start"]) < now + timedelta(hours=MOVE_WINDOW_H)
+                    if near and (not old or payout(p["odds"], "x", s) > payout(old.get("odds_alerted") or old["odds"], "x", s) + 1e-9):
                         stale.append((x["gid"], x["g"], p, x["size"]))
             if stale:
                 reasons.append(f"{len(stale)} exchange price(s) to confirm")
