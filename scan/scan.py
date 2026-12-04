@@ -176,7 +176,9 @@ BASE_GAP_MIN = 600         # option A (owner, Dec 4): one early look per sport, 
 HOT_WINDOW_H = 1.5         # last 90 min before a start: sportsbooks / Pinnacle re-pulled every HOT_GAP_MIN
 HOT_GAP_MIN = 15
 MOVE_WINDOW_H = 3          # exchange-move / confirm re-pricing only for games starting within this
-MORNING_WINDOWS = {"ncaab": (9, 11, 20)}   # (from ET hour, to ET hour, every N min): owner's 9-11 AM CBB line-move window
+MORNING_WINDOWS = {"ncaab": (9, 11, 20)}
+QUICK_GAP_MIN = 3          # owner (Dec 4): when an exchange moves near game time, re-pull just that market within minutes
+MKT = {"h2h": "h2h", "spread": "spreads", "total": "totals"}   # (from ET hour, to ET hour, every N min): owner's 9-11 AM CBB line-move window
 SWEEP_GAP_MIN = int(os.environ.get("SWEEP_GAP_MIN", "30"))   # re-pull sportsbooks this often when games are close ...
 SWEEP_WITHIN_H = 6                                             # ... i.e. start within this many hours
 EMPTY_RETRY_MIN = 90       # a sport with no known upcoming games re-pulls this often (an empty pull can be a glitch)
@@ -1444,17 +1446,17 @@ def link_probe(sport, events):
 
 
 # ---------------- paid pull ----------------
-def pull(sport, now, st, reason):
+def pull(sport, now, st, reason, markets=None):
     """One Odds API pull for a sport: saves fair views for every game in the next HOURS_AHEAD, returns
-    (games, plays from the books in the pull)."""
+    (games, plays from the books in the pull). markets = only these (a quick pull: 1 credit per market)."""
     key = os.environ.get("ODDS_API_KEY")
     if not key:
         log(f"[{sport}] no ODDS_API_KEY -- skipping pull")
         return None, []
-    if not can_spend(st, now):
+    if not can_spend(st, now, len(markets.split(",")) if markets else 3):
         log(f"[{sport}] credit budget reached (month {st['used']}/{CREDIT_CAP}) -- no pull ({reason})")
         return None, []
-    params = dict(apiKey=key, bookmakers=",".join(books_for(sport)), markets=SPORTS[sport].get("markets", "h2h,spreads,totals"),
+    params = dict(apiKey=key, bookmakers=",".join(books_for(sport)), markets=markets or SPORTS[sport].get("markets", "h2h,spreads,totals"),
                   oddsFormat="american", includeLinks="true",
                   commenceTimeFrom=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                   commenceTimeTo=(now + timedelta(hours=HOURS_AHEAD)).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -1485,7 +1487,12 @@ def pull(sport, now, st, reason):
         log(f"[{sport}] prophetx rows: {type(e).__name__}: {str(e)[:80]}")
         pxr = {}
     bq = BOOK_Q.setdefault(sport, {})
-    bq.clear()
+    if markets:   # quick pull: only the pulled markets' prices are replaced
+        pk = {{"h2h": "h2h", "spreads": "spread", "totals": "total"}[m] for m in markets.split(",")}
+        for k_ in [k_ for k_ in bq if k_[1] in pk]:
+            del bq[k_]
+    else:
+        bq.clear()
     BOOK_Q_AT[sport] = now
     for ev in events:
         three = bool(SPORTS[sport].get("three_way"))
@@ -4143,6 +4150,7 @@ def venue_moves(sport, S, q, now):
         if k in prev and abs(m - prev[k]) >= STEAM_MOVE:
             venue, gid, kind, line = k
             moved.add(gid)
+            S.setdefault("moved_kinds", {}).setdefault(gid, set()).add(kind)
             S.setdefault("vled", {}).setdefault((gid, kind, line), {})[venue] = m
             t0 = last.get(k)
             if t0 and (now - datetime.fromisoformat(t0)).total_seconds() < MOVE_GAP_MIN * 60:
@@ -4496,9 +4504,44 @@ def watch(minutes, sports):
                         stale.append((x["gid"], x["g"], p, x["size"]))
             if stale:
                 reasons.append(f"{len(stale)} exchange price(s) to confirm")
-            if reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons
-                            or (news and age_min >= NEWS_PULL_GAP_MIN)
-                            or (steam and age_min >= STEAM_PULL_GAP_MIN)):
+            full_now = bool(reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons
+                                         or (news and age_min >= NEWS_PULL_GAP_MIN)
+                                         or (steam and age_min >= STEAM_PULL_GAP_MIN)))
+            qa = S.get("quick_at")
+            if (not full_now and steam and age_min >= QUICK_GAP_MIN
+                    and (not qa or (now - datetime.fromisoformat(qa)).total_seconds() >= QUICK_GAP_MIN * 60)):
+                kinds = set().union(*[(S.get("moved_kinds") or {}).get(g_, set()) for g_ in steam])
+                allowed = SPORTS[s].get("markets", "h2h,spreads,totals").split(",")
+                mk = ",".join(m for m in (MKT.get(k) for k in sorted(kinds)) if m in allowed)
+                if mk:
+                    S["quick_at"] = now.isoformat()
+                    try:
+                        qg, qplays = pull(s, now, st, f"quick: {mk} moved on {len(steam)} game(s)", markets=mk)
+                    except Exception as e:  # noqa: BLE001
+                        qg, qplays = None, []
+                        log(f"[{s}] quick pull: {type(e).__name__}: {str(e)[:80]}")
+                    if qg:
+                        pk = {k for k, m_ in MKT.items() if m_ in mk.split(",")}
+                        for gid_, g2 in qg.items():   # merge: only the re-pulled markets change
+                            g1 = S["games"].get(gid_)
+                            if g1 is None:
+                                continue
+                            for k in pk:
+                                if k in (g2.get("views") or {}):
+                                    g1.setdefault("views", {})[k] = g2["views"][k]
+                                    g1.setdefault("upd", {})[k] = (g2.get("upd") or {}).get(k, {})
+                                    g1.setdefault("raw", {})[k] = (g2.get("raw") or {}).get(k, [])
+                            g1["at"] = g2.get("at") or g1.get("at")   # fresh prices: closes / fair age follow them
+                        merge_alt_views(S, now)
+                        found += [t for t in qplays if t[0] in S["games"]]
+                        try:
+                            found += venue_led(s, S, steam, now)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        close_lines(s, S["games"], list(seen.values()), now)
+                    S["moved_kinds"] = {}
+            if full_now:
+                S["moved_kinds"] = {}
                 old_games = S["games"]
                 games, plays = pull(s, now, st, ", ".join(reasons))
                 if games is not None:
