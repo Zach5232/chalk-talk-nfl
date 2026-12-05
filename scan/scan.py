@@ -1088,6 +1088,8 @@ def can_spend(st, now, cost=3, urgent=False):
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     spent_today = st["days"].get(today, 0)
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
+    if today in DAY_BUDGET:   # owner's call for a given day (still under the monthly cap above)
+        allowance = DAY_BUDGET[today]
     # pace the day (Dec 3): the US evening slate is where most games are -- don't let morning / soccer pulls use it up
     # pace by the schedule (owner, Dec 5 -- Saturdays have noon games): credits are released as today's games
     # approach -- the share of today's games starting within the next 3 hours (or already started), min 20%
@@ -1098,6 +1100,7 @@ def can_spend(st, now, cost=3, urgent=False):
     return spent_today + cost <= max(allowance * share, 12)
 
 
+DAY_BUDGET = {"2026-12-05": 1500}   # owner (Dec 5, Saturday): "use the credits" -- today's allowance (normal ~540)
 GAME_SHARE = [None]   # set each cycle by the watch loop from every sport's schedule
 
 
