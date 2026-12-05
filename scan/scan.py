@@ -543,10 +543,6 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             views_ = (g.get("views") or {}).get(kind) or []
             pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
             px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
-        if far_ex(book, kind, line, price_prob if price_prob is not None else prob(odds), g):
-            px_alt = True
-        if thin_alt(g, kind, line, book):
-            px_alt = True
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
@@ -556,11 +552,17 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             except Exception:  # noqa: BLE001
                 pass
             stake = min(ev / pay * KELLY, MAX_STAKE)
+            pp_ = price_prob if price_prob is not None else prob(odds)
+            tier, why = play_tier(g, kind, side, line, book, pv, ppw, nsrc, pp_, dnb)
+            usd = bet_size(stake * BANKROLL)
+            if tier == "test":
+                usd = min(usd, TEST_STAKE_USD)
             d = dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds), label=label(g, kind, side, line),
                      p_fair=round(pv, 4), fair_odds=american(pv), ev=round(ev, 4),
                      ev_pin=round(ppw * (pay + 1) - 1, 4) if ppw is not None else None,
-                     stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL), to_win=round(bet_size(stake * BANKROLL) * pay, 2),
-                     good_to=american(pv / (1 + bar)), bar=bar,
+                     stake_pct=round(stake, 4), stake_usd=usd, to_win=round(usd * pay, 2),
+                     good_to=american(pv / (1 + bar)), bar=bar, tier=tier, tier_why=why,
+                     pin_p=round(ppw, 4) if ppw is not None else None,
                      price_prob=round(price_prob if price_prob is not None else prob(odds), 4),
                      off_main=round(abs(line - pin[0]), 1) if (pin and line is not None) else 0.0,
                      pin_exact=any(abs(l0 - line) < 1e-9 for l0 in pin) if (pin and line is not None) else None,
@@ -627,6 +629,34 @@ def thin_alt(g, kind, line, book):
     exact = {bk for bk, w, l0, q in views_ if l0 is not None and abs(l0 - line) < 1e-9
              and bk != book and bk not in EXCHANGES}
     return len(exact) < THIN_ALT["books"]
+
+
+TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
+TIER_MIN_SRC, TIER_PIN_GAP = 4, 0.02
+
+
+def play_tier(g, kind, side, line, book, pv, ppw, nsrc, pp, dnb=False):
+    """('solid' | 'test', reasons). Solid = 4+ sources behind the fair line and within 2 pts of Pinnacle's own number,
+    and not a far / thin alternate. Anything else is a test: posted, labeled, $5 cap (owner, Dec 5)."""
+    why = []
+    if kind != "h2h" and line is not None and not dnb:
+        views_ = (g.get("views") or {}).get(kind) or []
+        pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
+        if pin_ and abs(line - pin_[0]) >= FAR_EX["pts"]:
+            why.append(f"{abs(line - pin_[0]):g} pts off the main line")
+        exact = {bk for bk, w, l0, q in views_ if l0 is not None and abs(l0 - line) < 1e-9
+                 and bk != book and bk not in EXCHANGES}
+        if thin_alt(g, kind, line, book):
+            why.append(f"{len(exact)} other book{' prices' if len(exact) == 1 else 's price'} this number")
+    if pp is not None and pp < FAR_EX["min_p"]:
+        why.append(f"long shot ({pp:.0%})")
+    if nsrc is not None and nsrc < TIER_MIN_SRC:
+        why.append(f"fair from only {nsrc} source{'s' if nsrc != 1 else ''}")
+    if ppw is None:
+        why.append("Pinnacle doesn't price it")
+    elif abs(pv - ppw) > TIER_PIN_GAP:
+        why.append(f"{abs(pv - ppw) * 100:.0f} pts from Pinnacle")
+    return ("test" if why else "solid"), why[:3]
 
 
 def restore_pulled(seen, now):
@@ -3197,10 +3227,20 @@ def alert_text(p, g, first=None):
     size = f" · ${p['size_usd']:,} avail" if p.get("size_usd") else ""
     at_ = " vs " if SPORTS[p["sport"]].get("odds_prefix") else " @ "   # tennis has no home side
     small = " · 🔹 small edge" if p.get("ev", 1) < BAR else ""
-    txt = (f"🔎 **{SPORTS[p['sport']]['label']}** {g['away']}{at_}{g['home']} · {t} ET{small}\n"
+    tier = ""
+    if p.get("tier") == "solid":
+        tier = "🟢 **Solid**\n"
+    elif p.get("tier") == "test":
+        tier = f"🧪 **Test -- ${TEST_STAKE_USD} max** · " + "; ".join(p.get("tier_why") or []) + "\n"
+    txt = (tier + f"🔎 **{SPORTS[p['sport']]['label']}** {g['away']}{at_}{g['home']} · {t} ET{small}\n"
            f"**{p['label']} · {price_str(p['odds'], p['book'], p.get('price_prob'))} @ {bk}**\n"
            f"Fair {_pct(p['p_fair'])}% ({p['fair_odds']:+d}) · EV {p['ev']:+.1%} · bet ${p['stake_usd']:g} to win ${p.get('to_win') or p['stake_usd'] * payout(p['odds'], p['book'], p['sport']):,.0f}"
            + (f" ({p['stake_why']})" if p.get("stake_why") else "") + f"{good}{size}")
+    if p.get("tier"):
+        rc = [f"Fair from {p['v0_sources']} source{'s' if p.get('v0_sources') != 1 else ''}"] if p.get("v0_sources") else []
+        rc.append(f"Pinnacle {_pct(p['pin_p'])}%" if p.get("pin_p") is not None else "Pinnacle: none")
+        rc.append(f"ours {_pct(p['p_fair'])}%")
+        txt += "\n-# " + " · ".join(rc)
     if p.get("sport") == "nhl":
         try:
             gl = goalie_line(g)
@@ -4554,8 +4594,7 @@ def watch(minutes, sports):
     refresh_msg_doc(seen, datetime.now(timezone.utc))
     if bot_on():
         try:
-            pull_far_alerts(seen)
-            restore_pulled(seen, datetime.now(timezone.utc))
+            restore_pulled(seen, datetime.now(timezone.utc))   # (far-alt deletes stopped: those are test-tier alerts now)
             refresh_msg_doc(seen, datetime.now(timezone.utc))
         except Exception as e:  # noqa: BLE001
             log(f"far-alt cleanup skipped: {type(e).__name__}")
