@@ -478,8 +478,8 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
 CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choosy -- main lines only, 4%+, $100+ on offer
-FAR_EX = {"books": {"kalshi", "polymarket"}, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates
-# on prediction markets -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
+FAR_EX = {"books": None, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates anywhere (first
+# Kalshi / Polymarket, then every book) -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
 MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
@@ -572,8 +572,8 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
 
 
 def far_ex(book, kind, line, pp, g=None, off_main=None):
-    """A far or long-shot alternate on Kalshi / Polymarket (owner, Dec 5: too many low-probability alts there)."""
-    if book not in FAR_EX["books"] or kind == "h2h" or line is None:
+    """A far or long-shot alternate (owner, Dec 5: too many low-probability alts -- 'feels like a trap')."""
+    if (FAR_EX["books"] is not None and book not in FAR_EX["books"]) or kind == "h2h" or line is None:
         return False
     if off_main is None and g is not None:
         pin_ = [l0 for bk, w, l0, q in ((g.get("views") or {}).get(kind) or []) if bk == SHARP and l0 is not None]
@@ -582,7 +582,7 @@ def far_ex(book, kind, line, pp, g=None, off_main=None):
 
 
 def pull_far_alerts(seen):
-    """Delete today's far-alternate Kalshi / Polymarket alerts you haven't bet; they stay logged as tests."""
+    """Delete today's far-alternate alerts you haven't bet; they stay logged as tests."""
     n = 0
     for x in list(seen.values()):
         if (not x.get("alerted") or x.get("superseded") or x.get("taken") is True or not x.get("msg_id")
@@ -600,7 +600,7 @@ def pull_far_alerts(seen):
         fs_set(f"scan_plays/{x['_id']}", {k: v for k, v in x.items() if k != "_id"})
         n += 1
     if n:
-        log(f"far-alt cleanup: removed {n} unbet Kalshi/Polymarket far-alternate alert(s) from Discord")
+        log(f"far-alt cleanup: removed {n} unbet far-alternate alert(s) from Discord")
 
 
 def _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
