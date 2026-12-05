@@ -1078,7 +1078,7 @@ def credits_state(now):
     return st
 
 
-def can_spend(st, now, cost=3):
+def can_spend(st, now, cost=3, urgent=False):
     """Monthly hard cap, and today's share of what's left (so one busy day can't eat the month)."""
     if st["used"] + cost > CREDIT_CAP:
         return False
@@ -1091,7 +1091,9 @@ def can_spend(st, now, cost=3):
     # pace the day (Dec 3): the US evening slate is where most games are -- don't let morning / soccer pulls use it up
     # pace by the schedule (owner, Dec 5 -- Saturdays have noon games): credits are released as today's games
     # approach -- the share of today's games starting within the next 3 hours (or already started), min 20%
-    share = max(GAME_SHARE[0], 0.2) if GAME_SHARE[0] is not None else (
+    # urgent (Dec 5: the noon slate got no pulls at all): games about to start, closing lines and alert confirmations
+    # may use the whole day's allowance; baseline / morning / alt pulls still wait for the schedule share
+    share = 1.0 if urgent else max(GAME_SHARE[0], 0.2) if GAME_SHARE[0] is not None else (
         0.35 if now.astimezone(ET).hour < 15 else 0.6 if now.astimezone(ET).hour < 19 else 1.0)
     return spent_today + cost <= max(allowance * share, 12)
 
@@ -1585,7 +1587,8 @@ def pull(sport, now, st, reason, markets=None):
     if not key:
         log(f"[{sport}] no ODDS_API_KEY -- skipping pull")
         return None, []
-    if not can_spend(st, now, len(markets.split(",")) if markets else 3):
+    urgent = any(w in (reason or "") for w in ("hot window", "closing line", "to confirm"))
+    if not can_spend(st, now, len(markets.split(",")) if markets else 3, urgent=urgent):
         log(f"[{sport}] credit budget reached (month {st['used']}/{CREDIT_CAP}) -- no pull ({reason})")
         return None, []
     params = dict(apiKey=key, bookmakers=",".join(books_for(sport)), markets=markets or SPORTS[sport].get("markets", "h2h,spreads,totals"),
