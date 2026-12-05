@@ -70,7 +70,7 @@ jobs:
           PROPHETX_SECRET_KEY: ${{ secrets.PROPHETX_SECRET_KEY }}
           SCAN_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.post || 'true' }}
           SCAN_SPORTS: ${{ inputs.sports }}
-          SCAN_PAPER: 'true'   # owner: Discord silent while we test on paper (set to 'false' to post again)
+          SCAN_PAPER: 'false'  # owner (Dec 5): live launch -- alerts post again (set to 'true' to go back to silent paper mode)
           SCAN_GRADE_FULL: ${{ github.event.schedule == '5 12 * * *' && '1' || '' }}   # 4-day grading sweep once a morning
         run: |
           MODE="${{ inputs.mode }}"

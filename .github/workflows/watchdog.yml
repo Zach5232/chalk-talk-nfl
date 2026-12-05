@@ -32,7 +32,7 @@ jobs:
           SCAN_DISCORD_WEBHOOK_URL: ${{ secrets.SCAN_DISCORD_WEBHOOK_URL }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           SCAN_POST: 'true'
-          SCAN_PAPER: 'true'   # owner: Discord silent while we test on paper (set to 'false' to post again)
+          SCAN_PAPER: 'false'  # owner (Dec 5): live launch -- alerts post again (set to 'true' to go back to silent paper mode)
         run: |
           set +e
           python3 scan/scan.py watchdog
