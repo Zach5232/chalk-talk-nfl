@@ -3489,6 +3489,8 @@ def record(found, seen, now):
             if not rel:
                 continue
             kind, text = rel
+            if kind in ("middle", "arb"):
+                continue   # owner (Dec 5): middles / arbs only with a bet you actually made -- each alert stands alone
             if kind == "conflict" and p["ev"] <= o["ev"]:
                 skip = True   # the play already posted is the better value: don't post the weaker opposite
                 break
