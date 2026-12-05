@@ -632,11 +632,11 @@ def thin_alt(g, kind, line, book):
 
 
 TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
-TIER_MIN_SRC, TIER_PIN_GAP = 4, 0.02
+TIER_MIN_SRC, TIER_PIN_GAP = 3, 0.02   # owner (Dec 5): 3 sources (Pinnacle check is the extra one)
 
 
 def play_tier(g, kind, side, line, book, pv, ppw, nsrc, pp, dnb=False):
-    """('solid' | 'test', reasons). Solid = 4+ sources behind the fair line and within 2 pts of Pinnacle's own number,
+    """('solid' | 'test', reasons). Solid = 3+ sources behind the fair line and within 2 pts of Pinnacle's own number,
     and not a far / thin alternate. Anything else is a test: posted, labeled, $5 cap (owner, Dec 5)."""
     why = []
     if kind != "h2h" and line is not None and not dnb:
