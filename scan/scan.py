@@ -485,6 +485,11 @@ def v0_fair(sport, g, kind, side, line, book, now):
     book being priced left out; spreads / totals / team totals only at numbers that real prices cover (exact, or
     between two numbers a source actually prices -- no long-range formula). (p, sources) or (None, 0)."""
     views = (g.get("views") or {}).get(kind) or []
+    if kind == "h2h" and SPORTS[sport].get("three_way"):   # soccer: home / away / draw, every source equal
+        use = [q for bk, w, l0, q in views if bk != book and isinstance(q, list) and len(q) == 3]
+        if len(use) < 2:
+            return None, 0
+        return sum(q[SIDE_IX[side]] for q in use) / len(use), len(use)
     if kind == "h2h":
         use = [(bk, q) for bk, w, l0, q in views if bk != book and not isinstance(q, list)]
         if len(use) < MIN_BOOKS:
@@ -503,15 +508,23 @@ def v0_fair(sport, g, kind, side, line, book, now):
 def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
     """Fair line v0 decides (owner, Dec 5); the old rule's finds that v0 doesn't back are kept as logged tests."""
     p_old = _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
-    if not V0 or side == "d" or SPORTS[sport].get("three_way"):
+    if not V0:
         return p_old
+    dnb = bool(SPORTS[sport].get("three_way") and kind == "spread" and line == 0)
     try:
-        pv, nsrc = v0_fair(sport, g, kind, side, line, book, now)
+        if dnb:   # draw no bet: from the 3-way consensus -- win if this side wins, refund on a draw
+            ph, nsrc = v0_fair(sport, g, "h2h", "a", None, book, now)
+            pa_, _ = v0_fair(sport, g, "h2h", "b", None, book, now)
+            pdr, _ = v0_fair(sport, g, "h2h", "d", None, book, now)
+            pv = None if None in (ph, pa_, pdr) else (ph if side == "a" else pa_)
+            p_lose = None if pv is None else (pa_ if side == "a" else ph)
+        else:
+            pv, nsrc = v0_fair(sport, g, kind, side, line, book, now)
     except Exception:  # noqa: BLE001
         pv, nsrc = None, 0
     if pv is not None:
         pay = payout(odds, book, sport)
-        ev = pv * (pay + 1) - 1
+        ev = (pv * pay - p_lose) if dnb else (pv * (pay + 1) - 1)
         hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
         bar = bar_for(book, hrs, sport)
         if pv < LONGSHOT_P:
