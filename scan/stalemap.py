@@ -30,14 +30,17 @@ def rows(d, kind, sport):
 
 
 def run(d, sport):
+    three = bool(S.SPORTS.get(sport, {}).get("three_way"))
     obs = []   # (t, gid, kind, line, venue, pa, pb, size_a, size_b, start, home, away) -- pa/pb = implied (ask) probs
     pin_main = {}
     for rec in rows(d, "main", sport):
         t = datetime.fromisoformat(rec["t"])
         for ev in rec["data"]:
-            q = S.quotes(ev)
+            q = S.quotes(ev, three)
             for kind, rs in q.items():
                 for r in rs:
+                    if "d" in r:
+                        continue          # soccer 3-way moneyline: not a two-sided market
                     if r["book"] == S.SHARP and kind != "h2h":
                         pin_main[(ev["id"], kind)] = r["line"]
                     obs.append((t, ev["id"], kind, r["line"], r["book"], S.prob(r["a"]), S.prob(r["b"]), None, None,
@@ -47,7 +50,7 @@ def run(d, sport):
         ev = rec["data"]
         if not isinstance(ev, dict) or "id" not in ev:
             continue
-        for kind, rs in S.alt_rows(ev).items():
+        for kind, rs in S.alt_rows(ev, three_way=three).items():
             for r in rs:
                 obs.append((t, ev["id"], kind, r["line"], r["book"], S.prob(r["a"]), S.prob(r["b"]), None, None,
                             ev["commence_time"], ev["home_team"], ev["away_team"], r["a"], r["b"]))
@@ -149,6 +152,9 @@ if __name__ == "__main__":
     table("By sport", eps, lambda e: e["sport"])
     table("By market type", eps, lambda e: e["market"])
     table("By sport and market", eps, lambda e: (e["sport"], e["market"]))
+    table("By sport, market and bet (over/under, home/away)", eps,
+          lambda e: (e["sport"], e["market"], {"total": "over", "tt_home": "TT over", "tt_away": "TT over"}.get(e["kind"], "home")
+                     if e["side"] == "a" else {"total": "under", "tt_home": "TT under", "tt_away": "TT under"}.get(e["kind"], "away")), mn=3)
     table("By venue", eps, lambda e: e["venue"])
     table("By venue and market", eps, lambda e: (e["venue"], e["market"]))
     table("By ET hour it appeared", eps, lambda e: e["t0"].astimezone(ET).hour)
