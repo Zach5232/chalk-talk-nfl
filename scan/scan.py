@@ -478,8 +478,9 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
 CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choosy -- main lines only, 4%+, $100+ on offer
-FAR_EX = {"books": None, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates anywhere (first
-# Kalshi / Polymarket, then every book) -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
+FAR_EX = {"books": {"kalshi", "polymarket"}, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates
+# on prediction markets -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
+# (Widened to every book for one run by mistake; the sportsbook alerts it pulled are re-posted at startup.)
 MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
@@ -601,6 +602,36 @@ def pull_far_alerts(seen):
         n += 1
     if n:
         log(f"far-alt cleanup: removed {n} unbet far-alternate alert(s) from Discord")
+
+
+def restore_pulled(seen, now):
+    """Re-post alerts the far-alt cleanup took down that the current rule allows (Dec 5: the rule briefly covered
+    every book). Only games that haven't started; the status line updates them from here as usual."""
+    n = 0
+    for x in list(seen.values()):
+        if not x.get("pulled_far") or x.get("taken") is True or x.get("kind") == "future":
+            continue
+        if far_ex(x.get("book"), x.get("kind"), x.get("line"), x.get("price_prob"), off_main=x.get("off_main") or None):
+            continue
+        if datetime.fromisoformat(x["start"]) <= now + timedelta(minutes=START_BUFFER_MIN):
+            continue
+        body = x.get("msg_text") or alert_text(x, x)
+        lk = x.get("link") if SHOW_LINKS else None
+        try:
+            mid = discord_send("♻️ *Re-posted (removed by mistake) -- check the price is still there.*\n" + body,
+                               link=tuple(lk) if lk else None)
+        except Exception as e:  # noqa: BLE001
+            log(f"restore: re-post failed ({type(e).__name__})")
+            continue
+        if not mid:
+            continue
+        x.update(alerted=True, pulled_far=False, msg_id=mid, restored_at=now.isoformat(),
+                 via="bot" if mid in BOT_MSGS else "webhook")
+        x.pop("test", None)
+        fs_set(f"scan_plays/{x['_id']}", {k: v for k, v in x.items() if k != "_id"})
+        n += 1
+    if n:
+        log(f"restore: re-posted {n} alert(s) the far-alt cleanup had removed")
 
 
 def _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
@@ -4499,6 +4530,7 @@ def watch(minutes, sports):
     if bot_on():
         try:
             pull_far_alerts(seen)
+            restore_pulled(seen, datetime.now(timezone.utc))
             refresh_msg_doc(seen, datetime.now(timezone.utc))
         except Exception as e:  # noqa: BLE001
             log(f"far-alt cleanup skipped: {type(e).__name__}")
