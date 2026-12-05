@@ -476,9 +476,75 @@ def bar_for(book, hours_to_start, sport=None):
 FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not priced by Pinnacle: 4% bar
 
 
+V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
+
+
+def v0_fair(sport, g, kind, side, line, book, now):
+    """Fair line v0: fresh prices only, every source counted equally (books, Pinnacle, exchanges' live prices), the
+    book being priced left out; spreads / totals / team totals only at numbers that real prices cover (exact, or
+    between two numbers a source actually prices -- no long-range formula). (p, sources) or (None, 0)."""
+    views = (g.get("views") or {}).get(kind) or []
+    if kind == "h2h":
+        use = [(bk, q) for bk, w, l0, q in views if bk != book and not isinstance(q, list)]
+        if len(use) < MIN_BOOKS:
+            return None, 0
+        pa = sum(q for _, q in use) / len(use)
+        return (pa if side == "a" else 1 - pa), len(use)
+    exv = [v[:4] for v in ((g.get("exviews") or {}).get(kind) or {}).values()
+           if (now - datetime.fromisoformat(v[4])).total_seconds() <= EXVIEW_MAX_MIN * 60]
+    av = alt_variants(sport, kind, views, line, side, book, exv)
+    v = av.get("i_equal")
+    if not v or v[1] < 2:
+        return None, 0
+    return v[0], v[1]
+
+
 def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
-    """The live rule, then (paper test, owner Nov 30: 'we rely too much on Pinnacle') a Pinnacle-light check: every book
-    weighted 1x, Pinnacle included, and no Pinnacle-alone veto. Plays only that version finds are logged as tests."""
+    """Fair line v0 decides (owner, Dec 5); the old rule's finds that v0 doesn't back are kept as logged tests."""
+    p_old = _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
+    if not V0 or side == "d" or SPORTS[sport].get("three_way"):
+        return p_old
+    try:
+        pv, nsrc = v0_fair(sport, g, kind, side, line, book, now)
+    except Exception:  # noqa: BLE001
+        pv, nsrc = None, 0
+    if pv is not None:
+        pay = payout(odds, book, sport)
+        ev = pv * (pay + 1) - 1
+        hrs = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
+        bar = bar_for(book, hrs, sport)
+        if pv < LONGSHOT_P:
+            bar = max(bar, BAR_STRICT)
+        if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV:
+            views = (g.get("views") or {}).get(kind) or []
+            pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
+            ppw = None
+            try:
+                ppw = fair_side(sport, kind, views, line, side, only=SHARP) if views else None
+            except Exception:  # noqa: BLE001
+                pass
+            stake = min(ev / pay * KELLY, MAX_STAKE)
+            d = dict(sport=sport, kind=kind, side=side, line=line, book=book, odds=int(odds), label=label(g, kind, side, line),
+                     p_fair=round(pv, 4), fair_odds=american(pv), ev=round(ev, 4),
+                     ev_pin=round(ppw * (pay + 1) - 1, 4) if ppw is not None else None,
+                     stake_pct=round(stake, 4), stake_usd=bet_size(stake * BANKROLL), to_win=round(bet_size(stake * BANKROLL) * pay, 2),
+                     good_to=american(pv / (1 + bar)), bar=bar,
+                     price_prob=round(price_prob if price_prob is not None else prob(odds), 4),
+                     off_main=round(abs(line - pin[0]), 1) if (pin and line is not None) else 0.0,
+                     pin_exact=any(abs(l0 - line) < 1e-9 for l0 in pin) if (pin and line is not None) else None,
+                     v0=True, v0_sources=nsrc)
+            if p_old and p_old.get("av"):
+                d["av"] = p_old["av"]
+            return d
+    if p_old is not None:   # the old rule (or a test) found it but v0 doesn't back it: log only
+        p_old["test"] = True
+        p_old["legacy"] = True
+    return p_old
+
+
+def _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
+    """The previous live rule, then (paper test, owner Nov 30: 'we rely too much on Pinnacle') a Pinnacle-light check:
+    every book weighted 1x, Pinnacle included, and no Pinnacle-alone veto. Plays only that version finds are tests."""
     p = _evaluate(sport, g, kind, side, line, book, odds, now, price_prob, allow_test)
     if allow_test and kind in ("spread", "total", "tt_home", "tt_away") and side != "d":
         try:
@@ -6142,6 +6208,9 @@ def main():
                       f" | {len(few):4d} {roi(few):+6.1%} | {len(many):4d} {roi(many):+6.1%}")
         for t_ in ("middle_with_bet", "arb_with_bet", "better_other_side", "same_side"):
             row(f"follow-up: {t_}", [x for x in ps if t_ in (x.get("rel") or [])])
+        row("FAIR LINE v0 plays (drive alerts from Dec 5)", [x for x in ps if x.get("v0")])
+        row("  v0 alerts", [x for x in ps if x.get("v0") and x.get("alerted")])
+        row("old rule only (logged, v0 disagrees)", [x for x in ps if x.get("legacy")])
         row("Pinnacle-light only (Pinnacle 1x, no veto)", [x for x in ps if x.get("nopin")])
         row("  Pinnacle-light: sportsbooks", [x for x in ps if x.get("nopin") and x["book"] not in EXCHANGES])
         row("  Pinnacle-light: exchanges", [x for x in ps if x.get("nopin") and x["book"] in EXCHANGES])
