@@ -543,6 +543,8 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             views_ = (g.get("views") or {}).get(kind) or []
             pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
             px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
+        if min(pv, price_prob if price_prob is not None else prob(odds)) < POST_FLOOR_P:
+            px_alt = True   # owner (Dec 5): never post under a 15% chance -- still logged and graded (paper test)
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
@@ -631,6 +633,7 @@ def thin_alt(g, kind, line, book):
     return len(exact) < THIN_ALT["books"]
 
 
+POST_FLOOR_P = 0.15   # owner (Dec 5): betting floor -- under 15% (fair or price) is logged only, never posted
 TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
 TIER_MIN_SRC, TIER_PIN_GAP = 3, 0.02   # owner (Dec 5): 3 sources (Pinnacle check is the extra one)
 
