@@ -39,7 +39,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install requests google-auth websocket-client
+      - run: pip install requests google-auth websocket-client numpy
+      - name: Futures sim's ESPN cache (box scores + closing lines; saves ~1,000 requests a day)
+        uses: actions/cache/restore@v4
+        with: {path: mc_cache, key: "mc-${{ github.run_id }}", restore-keys: "mc-"}
       - name: Load the scanner's memory from the private repo (saves database reads)
         if: ${{ env.ARCHIVE_TOKEN != '' }}
         continue-on-error: true
@@ -95,12 +98,21 @@ jobs:
               [ "$MIN" -lt 10 ] && { echo "under 10 minutes left tonight -- waiting for the overnight hand-off"; sleep $(( MIN * 60 + 60 )); exit 0; }
               python3 scan/scan.py grade || true   # finals + the morning report (posts once, mornings only)
               python3 scan/scan.py futures || true # futures board + alerts (once a day)
+              D=$(date -u +%F)                     # futures Monte Carlo vs Kalshi + injury flags -> private archive (once a day)
+              if [ ! -f "mc_cache/tracked_$D" ]; then
+                timeout 1200 python3 scan/montecarlo.py track mc_cache && touch "mc_cache/tracked_$D" mc_saved || true
+              fi
             fi
             echo "watching for $MIN minutes"
             python3 scan/scan.py watch --minutes "$MIN"
           else
             python3 scan/scan.py $MODE
           fi
+      - name: Save the futures sim's ESPN cache (only after a run that refreshed it)
+        if: ${{ always() && hashFiles('mc_saved') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with: {path: mc_cache, key: "mc-${{ github.run_id }}"}
       - name: Push this run's odds archive to the private repo (paid odds never go in this public repo)
         if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('archive/**') != '' }}
         run: |

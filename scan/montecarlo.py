@@ -16,6 +16,7 @@ import requests
 ESPN = "https://site.api.espn.com/apis/site/v2/sports"
 LEAGUE = {"nba": "basketball/nba", "nhl": "hockey/nhl"}
 SEASON = {"nba": ("2026-10-20", "2027-04-12"), "nhl": ("2026-10-06", "2027-04-16")}
+LAST_SEASON = {"nba": ("2025-10-21", "2026-04-12"), "nhl": ("2025-10-07", "2026-04-16")}   # for the preseason prior
 NHL_FIX = {"LA": "LAK", "NJ": "NJD", "SJ": "SJS", "TB": "TBL", "UTAH": "UTA"}
 NBA_DIV = {"Atlantic": "BOS BKN NY PHI TOR", "Central": "CHI CLE DET IND MIL", "Southeast": "ATL CHA MIA ORL WSH",
            "Northwest": "DEN MIN OKC POR UTAH", "Pacific": "GS LAC LAL PHX SAC", "Southwest": "DAL HOU MEM NO SA"}
@@ -41,11 +42,11 @@ def abbr(lg, a):
     return NHL_FIX.get(a, a) if lg == "nhl" else a
 
 
-def schedule(lg, cache):
+def schedule(lg, cache, season=None, tag="", box=True):
     """Every game of the season: completed (with score + closing moneylines) and remaining."""
-    path = os.path.join(cache, f"{lg}_games.json")
+    path = os.path.join(cache, f"{lg}{tag}_games.json")
     games = json.load(open(path)) if os.path.exists(path) else {}
-    d0, d1 = (datetime.fromisoformat(x).date() for x in SEASON[lg])
+    d0, d1 = (datetime.fromisoformat(x).date() for x in (season or SEASON[lg]))
     today = datetime.now(timezone.utc).date()
     day = d0
     while day <= d1:
@@ -66,12 +67,33 @@ def schedule(lg, cache):
                     g["ot"] = (e["status"].get("period") or 0) > (3 if lg == "nhl" else 4)
                 games[e["id"]] = g
         day += timedelta(days=1)
-    for gid, g in games.items():   # closing moneylines for completed games (fetched once, cached)
-        if g["done"] and "ml" not in g:
-            s = get(f"{ESPN}/{LEAGUE[lg]}/summary?event={gid}") or {}
-            pc = (s.get("pickcenter") or [{}])[0]
-            h, a = (pc.get("homeTeamOdds") or {}).get("moneyLine"), (pc.get("awayTeamOdds") or {}).get("moneyLine")
-            g["ml"] = [h, a] if h and a else None
+    def closing(gid):   # closing moneylines (+ who played how much) for completed games (fetched once, cached)
+        s = get(f"{ESPN}/{LEAGUE[lg]}/summary?event={gid}") or {}
+        pc = (s.get("pickcenter") or [{}])[0]
+        h, a = (pc.get("homeTeamOdds") or {}).get("moneyLine"), (pc.get("awayTeamOdds") or {}).get("moneyLine")
+        box = {}
+        for side in (s.get("boxscore") or {}).get("players") or []:
+            team = abbr(lg, side["team"]["abbreviation"]); mins = box.setdefault(team, {})
+            for st in side.get("statistics") or []:
+                keys = st.get("keys") or []
+                k = keys.index("minutes") if "minutes" in keys else keys.index("timeOnIce") if "timeOnIce" in keys else None
+                if k is None or st.get("name") == "goalies":
+                    continue   # goalies' minutes say nothing about value
+                for a_ in st.get("athletes") or []:
+                    v = (a_.get("stats") or [None] * (k + 1))[k] if len(a_.get("stats") or []) > k else None
+                    try:
+                        m = float(v.split(":")[0]) + float(v.split(":")[1]) / 60 if ":" in str(v) else float(v)
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    mins[a_["athlete"]["id"]] = round(m, 1)
+        return [h, a] if h and a else None, box
+    need = [gid for gid, g in games.items() if g["done"] and ("ml" not in g or (box and "box" not in g))]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        for gid, (ml, bx) in zip(need, ex.map(closing, need)):
+            games[gid]["ml"] = ml
+            if box:
+                games[gid]["box"] = bx
     os.makedirs(cache, exist_ok=True)
     json.dump(games, open(path, "w"))
     return games
@@ -82,24 +104,33 @@ def imp(o):
     return 100 / (o + 100) if o > 0 else -o / (-o + 100)
 
 
-def ratings(games, teams):
-    """Weighted least squares: logit(P home) = r_h - r_a + hfa, recency-weighted, ridge toward 0."""
+def ratings(games, teams, prior=None, k=2.0, asof=None):
+    """Weighted least squares: logit(P home) = r_h - r_a + hfa, recency-weighted, ridge toward the preseason prior
+    (0 when there's none) with strength k (~ pseudo-games at full weight). asof: fit only games before that day."""
     idx = {t: i for i, t in enumerate(teams)}
     rows, ys, ws = [], [], []
-    today = datetime.now(timezone.utc).date()
+    today = asof or datetime.now(timezone.utc).date()
     for g in games.values():
         if not g.get("done") or not g.get("ml") or g["home"] not in idx or g["away"] not in idx:
+            continue
+        day = datetime.fromisoformat(g["day"]).date()
+        if day >= today and asof:
             continue
         ph, pa = imp(g["ml"][0]), imp(g["ml"][1])
         p = ph / (ph + pa)
         x = np.zeros(len(teams) + 1)
         x[idx[g["home"]]], x[idx[g["away"]]], x[-1] = 1, -1, 1
-        age = (today - datetime.fromisoformat(g["day"]).date()).days
+        age = (today - day).days
         rows.append(x); ys.append(math.log(p / (1 - p))); ws.append(0.5 ** (age / 45))
-    X, y, W = np.array(rows), np.array(ys), np.diag(ws)
-    lam = np.eye(len(teams) + 1) * 2.0
+    X, y, W = np.array(rows).reshape(-1, len(teams) + 1), np.array(ys), np.diag(ws)
+    lam = np.eye(len(teams) + 1) * k
     lam[-1, -1] = 0
-    beta = np.linalg.solve(X.T @ W @ X + lam, X.T @ W @ y)
+    target = np.zeros(len(teams) + 1)
+    if prior:
+        target[:-1] = [prior.get(t, 0.0) for t in teams]
+        target[:-1] -= target[:-1].mean()
+    hfa0 = np.zeros(len(teams) + 1); hfa0[-1] = 1e-6
+    beta = np.linalg.solve(X.T @ W @ X + lam + np.diag(hfa0), X.T @ W @ y + lam @ target)
     r = beta[:-1] - beta[:-1].mean()
     return {t: r[i] for t, i in idx.items()}, beta[-1], len(rows)
 
@@ -116,9 +147,9 @@ def series(pa, sims, rng):
     return wins_a == 4
 
 
-def simulate(lg, games, conf, div, sims=10000, seed=7):
+def simulate(lg, games, conf, div, sims=10000, seed=7, prior=None, k=2.0):
     teams = sorted(conf)
-    r, hfa, n_fit = ratings(games, teams)
+    r, hfa, n_fit = ratings(games, teams, prior, k)
     rng = np.random.default_rng(seed)
     T = len(teams); idx = {t: i for i, t in enumerate(teams)}
     R = np.array([r[t] for t in teams])[None, :] + rng.normal(0, RATING_NOISE[lg], (sims, T))
@@ -251,8 +282,34 @@ MARKETS = {"nba": [("KXNBA", "title"), ("KXNBAEAST", "conference"), ("KXNBAWEST"
                    ("KXNHLCENTRAL", "division"), ("KXNHLPACIFIC", "division")]}
 
 
-def compare(lg, out):
-    """Simulation vs Kalshi's price (mid, and the ask you'd pay) for every futures market Kalshi lists."""
+KEY_SHARE = {"nba": 0.12, "nhl": 0.065}   # share of team minutes / ice time that makes a player "key"
+
+
+def injury_tags(lg, inj):
+    """team -> note where an injury makes the sim's game-line ratings misleading going forward.
+    Ratings come from recent closing lines: a key player out for a while is baked in (sim too LOW if he's coming
+    back); a key player who just went out long-term is not (sim too HIGH)."""
+    today = datetime.now(timezone.utc).date()
+    tags = {}
+    for x in inj or []:
+        if x["share"] < KEY_SHARE[lg] or not x["gp"]:
+            continue
+        try:
+            back = (datetime.fromisoformat(x["back"][:10]).date() - today).days if x.get("back") else None
+        except ValueError:
+            back = None
+        name = (x["player"] or "?").split()[-1]
+        if x["missed"] >= 5 and back is not None and back <= 45:
+            tags.setdefault(x["team"], []).append(f"{name} back ~{back}d: sim likely LOW")
+        elif x["missed"] <= 3 and (back is None or back >= 14):
+            tags.setdefault(x["team"], []).append(f"{name} just out{f' ~{back}d' if back is not None else ''}: sim likely HIGH")
+    return {t: "; ".join(v) for t, v in tags.items()}
+
+
+def compare(lg, out, inj=None):
+    """Simulation vs Kalshi's price (mid, and the ask you'd pay) for every futures market Kalshi lists.
+    A gap on a team with an injury tag is the injury, not value."""
+    tags = injury_tags(lg, inj)
     sys.path.insert(0, os.path.dirname(__file__))
     import futures
     rows = []
@@ -273,24 +330,109 @@ def compare(lg, out):
     for series, t, mc, mid, ask, nask in sorted(rows, key=lambda r: -abs(r[2] - r[3])):
         ey = mc - ask
         en = (1 - mc) - nask if nask is not None else None
-        flag = " <<" if max(ey, en or -1) >= 0.05 else ""
+        flag = (" <<" if max(ey, en or -1) >= 0.05 else "") + (f"  [{tags[t]}]" if t in tags else "")
         print(f"  {series:17s} {t:5s} {mc:6.1%}   {mid:6.1%}     {mc - mid:+6.1%}   {ask:5.2f} -> {ey:+6.1%}   "
               f"{(nask if nask is not None else float('nan')):5.2f} -> {(en if en is not None else float('nan')):+6.1%}{flag}")
     return rows
 
 
+PRIOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mc_prior.json")
+PRIOR = {"nba": (0.5, 1.0), "nhl": (0.7, 1.0)}   # (shrink of last season, strength k). Backtest Dec 5: next-3-day
+# closing-line error, this season -- NBA 0.144 vs 0.177 before, NHL 0.028 vs 0.034. Nearly all of the gain is in the
+# first month (and from the lighter ridge); by December the prior barely moves anything.
+
+
+def load_prior(lg):
+    """Preseason prior: last season's final ratings (from its closing lines), shrunk toward average."""
+    try:
+        last = json.load(open(PRIOR_FILE))[lg]
+    except (OSError, KeyError, ValueError):
+        return None, 2.0
+    s, k = PRIOR[lg]
+    return {t: s * v for t, v in last.items()}, k
+
+
+def injuries(lg, games):
+    """Players listed Out / on IR (ESPN), with how much they play and how long they've already been missing.
+    A flag, not an adjustment: recent closing lines already price an absence the team has been playing through;
+    the gaps are a star who JUST went out long-term (ratings too high) or is about to return (too low)."""
+    d = get(f"{ESPN}/{LEAGUE[lg]}/injuries") or {}
+    played = sorted((g for g in games.values() if g.get("done") and g.get("box")), key=lambda g: g["day"])
+    out = []
+    for t in d.get("injuries", []):
+        for i in t.get("injuries", []):
+            if i.get("status") == "Day-To-Day":
+                continue
+            a = i.get("athlete") or {}
+            team = abbr(lg, (a.get("team") or {}).get("abbreviation", ""))
+            href = ((a.get("headshot") or {}).get("href") or "") + " " + " ".join(l.get("href", "") for l in a.get("links") or [])
+            pid = next((x.split(".")[0] for x in href.replace("/id/", "/players/full/").split("/players/full/")[1:]), None)
+            tg = [g for g in played if team in g["box"]]
+            mins = [g["box"][team][pid] for g in tg if pid in g["box"][team]]
+            team_min = sum(sum(g["box"][team].values()) for g in tg) / max(len(tg), 1)
+            last = max((k for k, g in enumerate(tg) if pid in g["box"][team]), default=None)
+            out.append(dict(team=team, player=a.get("displayName"), status=i.get("status"),
+                            back=(i.get("details") or {}).get("returnDate"), gp=len(mins), team_gp=len(tg),
+                            min=round(sum(mins) / len(mins), 1) if mins else 0.0,
+                            share=round(sum(mins) / len(mins) / team_min, 3) if mins and team_min else 0.0,
+                            missed=(len(tg) - 1 - last) if last is not None else len(tg)))
+    return sorted(out, key=lambda x: -x["share"])
+
+
+def run(lg, cache, sims=10000, verbose=True):
+    conf, div = structure(lg)
+    games = schedule(lg, cache)
+    prior, k = load_prior(lg)
+    out, hfa, n = simulate(lg, games, conf, div, sims, prior=prior, k=k)
+    if verbose:
+        done = sum(1 for g in games.values() if g.get("done")); left = len(games) - done
+        print(f"{lg.upper()} Monte Carlo: {sims} seasons; ratings from {n} closing lines; {done} played, {left} left; "
+              f"home edge {hfa:+.2f} (logit); prior {'last season x%.1f, k=%g' % (PRIOR[lg][0], k) if prior else 'none'}")
+        print("  team   rating  playoffs  division  conference   title")
+        for t, o in sorted(out.items(), key=lambda kv: -kv[1]["title"]):
+            print(f"  {t:5s}  {o['rating']:+.2f}   {o['playoffs']:6.1%}   {o['division']:6.1%}    {o['conference']:6.1%}   {o['title']:6.1%}")
+    return out, games
+
+
+def track(cache, sims=10000):
+    """Once a day: sim + Kalshi prices + injury flags per league -> archive/<date>/futmc_<lg>.json.gz (pushed to the
+    PRIVATE archive by the workflow; Kalshi prices never go in this public repo's logs). Prints counts only."""
+    import gzip
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    os.makedirs(os.path.join("archive", day), exist_ok=True)
+    for lg in ("nba", "nhl"):
+        try:
+            out, games = run(lg, cache, sims, verbose=False)
+            import io, contextlib
+            with contextlib.redirect_stdout(io.StringIO()):
+                inj = injuries(lg, games)
+                rows = compare(lg, out, inj)
+            rec = dict(ts=datetime.now(timezone.utc).isoformat(timespec="seconds"), league=lg, sims=sims,
+                       prior=PRIOR[lg], sim=out,
+                       kalshi=[dict(series=r[0], team=r[1], sim=round(r[2], 4), mid=r[3], ask=r[4], no_ask=r[5]) for r in rows],
+                       injuries=inj, tags=injury_tags(lg, inj))
+            with gzip.open(os.path.join("archive", day, f"futmc_{lg}.json.gz"), "wt") as f:
+                json.dump(rec, f)
+            gaps = sorted(abs(r[2] - r[3]) for r in rows)
+            print(f"futures sim {lg}: {len(rows)} Kalshi markets, median gap {gaps[len(gaps) // 2] if gaps else 0:.1%}, "
+                  f"{len(inj)} players out, {len(injury_tags(lg, inj))} teams injury-tagged")
+        except Exception as e:  # noqa: BLE001
+            print(f"futures sim {lg} failed: {type(e).__name__}: {e}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "track":
+        cache = sys.argv[2] if len(sys.argv) > 2 else "mc_cache"
+        track(cache, int(sys.argv[3]) if len(sys.argv) > 3 else 10000)
+        sys.exit(0)
     lg = sys.argv[1]
     cache = sys.argv[2] if len(sys.argv) > 2 else "mc_cache"
     sims = int(sys.argv[3]) if len(sys.argv) > 3 else 10000
-    conf, div = structure(lg)
-    games = schedule(lg, cache)
-    done = sum(1 for g in games.values() if g.get("done")); left = len(games) - done
-    out, hfa, n = simulate(lg, games, conf, div, sims)
-    print(f"{lg.upper()} Monte Carlo: {sims} seasons; ratings from {n} closing lines; {done} played, {left} left; "
-          f"home edge {hfa:+.2f} (logit)")
-    print("  team   rating  playoffs  division  conference   title")
-    for t, o in sorted(out.items(), key=lambda kv: -kv[1]["title"]):
-        print(f"  {t:5s}  {o['rating']:+.2f}   {o['playoffs']:6.1%}   {o['division']:6.1%}    {o['conference']:6.1%}   {o['title']:6.1%}")
-    compare(lg, out)
+    out, games = run(lg, cache, sims)
+    inj = injuries(lg, games)
+    compare(lg, out, inj)
+    print(f"\n{lg.upper()} players out (ESPN), by share of team minutes; 'missed' = games already missed (lines price those):")
+    for x in inj[:15]:
+        print(f"  {x['team']:5s} {x['player'][:22]:22s} {x['status'][:15]:15s} {x['min']:5.1f} min ({x['share']:.0%})  "
+              f"missed {x['missed']:2d} of {x['team_gp']}  back {x['back'] or '?'}")
     json.dump(out, open(os.path.join(cache, f"{lg}_mc.json"), "w"))
