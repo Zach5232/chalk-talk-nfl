@@ -926,6 +926,7 @@ def _dry_file(path):
 
 DB_READS = [0]   # database reads this run (logged with each cycle)
 DB_WRITES = [0]  # database writes this run
+WRITE_WARN = {5000, 10000, 15000}   # owner (Dec 5): tell me if writes get too high
 
 
 def fs_get(path):
@@ -1091,10 +1092,19 @@ def fs_update(path, fields):
 
 
 def fs_set(path, data):
-    DB_WRITES[0] += 1
     if path.startswith("scan_plays/"):
         data = dict(data, _upd=datetime.now(timezone.utc).isoformat())
         _store(path, data)
+        if (not data.get("alerted") and data.get("taken") is None and not data.get("msg_id")
+                and STATE_OK[0] and not DRY):
+            return   # logged-only find: kept in the memory file + private archive, not the database (Dec 5: writes)
+    DB_WRITES[0] += 1
+    if DB_WRITES[0] in WRITE_WARN:
+        log(f"database writes this run: {DB_WRITES[0]} (free limit 20,000 a day)")
+        try:
+            discord_send(f"⚠️ Scanner database writes this run: {DB_WRITES[0]:,} (free limit 20,000/day).", buttons=False)
+        except Exception:  # noqa: BLE001
+            pass
     if DRY:
         os.makedirs(DRY_DIR, exist_ok=True)
         json.dump(data, open(_dry_file(path), "w"), default=str)
