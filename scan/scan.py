@@ -478,6 +478,8 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
 CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choosy -- main lines only, 4%+, $100+ on offer
+FAR_EX = {"books": {"kalshi", "polymarket"}, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates
+# on prediction markets -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
 MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
@@ -540,6 +542,8 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             views_ = (g.get("views") or {}).get(kind) or []
             pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
             px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
+        if far_ex(book, kind, line, price_prob if price_prob is not None else prob(odds), g):
+            px_alt = True
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
@@ -565,6 +569,38 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
         p_old["test"] = True
         p_old["legacy"] = True
     return p_old
+
+
+def far_ex(book, kind, line, pp, g=None, off_main=None):
+    """A far or long-shot alternate on Kalshi / Polymarket (owner, Dec 5: too many low-probability alts there)."""
+    if book not in FAR_EX["books"] or kind == "h2h" or line is None:
+        return False
+    if off_main is None and g is not None:
+        pin_ = [l0 for bk, w, l0, q in ((g.get("views") or {}).get(kind) or []) if bk == SHARP and l0 is not None]
+        off_main = abs(line - pin_[0]) if pin_ else None
+    return (off_main is not None and off_main >= FAR_EX["pts"]) or (pp is not None and pp < FAR_EX["min_p"])
+
+
+def pull_far_alerts(seen):
+    """Delete today's far-alternate Kalshi / Polymarket alerts you haven't bet; they stay logged as tests."""
+    n = 0
+    for x in list(seen.values()):
+        if (not x.get("alerted") or x.get("superseded") or x.get("taken") is True or not x.get("msg_id")
+                or x.get("kind") == "future"
+                or not far_ex(x.get("book"), x.get("kind"), x.get("line"), x.get("price_prob"), off_main=x.get("off_main") or None)):
+            continue
+        try:
+            bot("DELETE", f"/channels/{channel_id()}/messages/{x['msg_id']}")
+            time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            if getattr(getattr(e, "response", None), "status_code", None) != 404:
+                log(f"far-alt cleanup: delete failed ({type(e).__name__})")
+                continue
+        x.update(alerted=False, test=True, pulled_far=True, pulled_msg=x["msg_id"], msg_id=None)
+        fs_set(f"scan_plays/{x['_id']}", {k: v for k, v in x.items() if k != "_id"})
+        n += 1
+    if n:
+        log(f"far-alt cleanup: removed {n} unbet Kalshi/Polymarket far-alternate alert(s) from Discord")
 
 
 def _evaluate_all(sport, g, kind, side, line, book, odds, now, price_prob=None, allow_test=False):
@@ -4453,6 +4489,11 @@ def watch(minutes, sports):
     BOT_MSGS.update(x["msg_id"] for x in seen.values() if x.get("via") == "bot" and x.get("msg_id"))
     refresh_msg_doc(seen, datetime.now(timezone.utc))
     if bot_on():
+        try:
+            pull_far_alerts(seen)
+            refresh_msg_doc(seen, datetime.now(timezone.utc))
+        except Exception as e:  # noqa: BLE001
+            log(f"far-alt cleanup skipped: {type(e).__name__}")
         for x in list(seen.values()):   # futures taps logged before their edits could reach #futures
             if x.get("kind") == "future" and x.get("status_line") and x.get("msg_id") and not x.get("status_shown"):
                 try:
