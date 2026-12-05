@@ -1053,9 +1053,14 @@ def can_spend(st, now, cost=3):
     spent_today = st["days"].get(today, 0)
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
     # pace the day (Dec 3): the US evening slate is where most games are -- don't let morning / soccer pulls use it up
-    h = now.astimezone(ET).hour
-    share = 0.35 if h < 15 else 0.6 if h < 19 else 1.0
+    # pace by the schedule (owner, Dec 5 -- Saturdays have noon games): credits are released as today's games
+    # approach -- the share of today's games starting within the next 3 hours (or already started), min 20%
+    share = max(GAME_SHARE[0], 0.2) if GAME_SHARE[0] is not None else (
+        0.35 if now.astimezone(ET).hour < 15 else 0.6 if now.astimezone(ET).hour < 19 else 1.0)
     return spent_today + cost <= max(allowance * share, 12)
+
+
+GAME_SHARE = [None]   # set each cycle by the watch loop from every sport's schedule
 
 
 ACCOUNT_USED = [0]   # the Odds API's own count for the month (every key use), from its response headers
@@ -4479,6 +4484,13 @@ def watch(minutes, sports):
         if cycle == 1 or cycle % 30 == 0 or st.get("month") != (now - timedelta(days=PLAN_RESET_DAY - 1)).strftime("%Y-%m"):
             st = credits_state(now)   # the running count is kept here (and saved on every pull); re-read now and then
         n_alerts = n_quotes = n_edits = 0
+        try:   # today's games (ET) across every sport: what share starts within 3 h (or has started)?
+            today_ = now.astimezone(ET).date()
+            starts = [datetime.fromisoformat(g["start"]) for s_ in sports for g in state[s_]["games"].values()
+                      if datetime.fromisoformat(g["start"]).astimezone(ET).date() == today_]
+            GAME_SHARE[0] = (sum(t_ <= now + timedelta(hours=3) for t_ in starts) / len(starts)) if starts else None
+        except Exception:  # noqa: BLE001
+            GAME_SHARE[0] = None
         for s in sports:
             S = state[s]
             S["games"] = {k: g for k, g in S["games"].items() if datetime.fromisoformat(g["start"]) > now - timedelta(hours=8)}
