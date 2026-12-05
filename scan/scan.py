@@ -545,6 +545,8 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
         if far_ex(book, kind, line, price_prob if price_prob is not None else prob(odds), g):
             px_alt = True
+        if thin_alt(g, kind, line, book):
+            px_alt = True
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
@@ -602,6 +604,29 @@ def pull_far_alerts(seen):
         n += 1
     if n:
         log(f"far-alt cleanup: removed {n} unbet far-alternate alert(s) from Discord")
+
+
+THIN_ALT = {"pts": 5.0, "books": 2}   # owner (Dec 5): 5+ pts off the main line alerts only if 2+ other sportsbooks price
+# that exact number (Furman +2.5 at -400 had DraftKings alone behind its fair line). Logged as tests otherwise.
+
+
+def thin_alt(g, kind, line, book):
+    if kind == "h2h" or line is None or g is None:
+        return False
+    views_ = (g.get("views") or {}).get(kind) or []
+    pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
+    if pin_:
+        main = pin_[0]
+    else:
+        cnt = collections.Counter(l0 for bk, w, l0, q in views_ if l0 is not None)
+        if not cnt:
+            return False
+        main = cnt.most_common(1)[0][0]
+    if abs(line - main) < THIN_ALT["pts"]:
+        return False
+    exact = {bk for bk, w, l0, q in views_ if l0 is not None and abs(l0 - line) < 1e-9
+             and bk != book and bk not in EXCHANGES}
+    return len(exact) < THIN_ALT["books"]
 
 
 def restore_pulled(seen, now):
