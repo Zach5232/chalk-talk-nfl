@@ -59,7 +59,8 @@ SPORTS = {
                   sd=dict(spread=15.0, total=15.0, tt_home=10.6, tt_away=10.6), max_move=0.0),   # key numbers: exact lines only, like the NFL
     # soccer: 3-way moneyline (home / away / draw, 90 min + stoppage) and half-goal totals. alerts=False: priced
     # and graded but not posted, until its record says it's worth betting.
-    "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, espn="soccer/eng.1",
+    "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, alerts=False,   # owner Dec 5: no EPL alerts (logged + graded only)
+                 espn="soccer/eng.1",
                     kalshi=dict(h2h="KXEPLGAME", total="KXEPLTOTAL", spread="KXEPLSPREAD"), sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
     "ucl":     dict(odds="soccer_uefa_champs_league", novig=None, poly=["ucl"], label="UCL", three_way=True,
                     espn="soccer/uefa.champions", kalshi=dict(h2h="KXUCLGAME", total="KXUCLTOTAL", spread="KXUCLSPREAD"), sd=dict(total=1.7, spread=1.6),
