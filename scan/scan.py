@@ -571,6 +571,8 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
                      v0=True, v0_sources=nsrc)
             if p_old and p_old.get("av"):
                 d["av"] = p_old["av"]
+            if tier == "test" and min(pv, pp_) < TEST_FLOOR_P:
+                d.update(test=True, below_test_floor=True)   # owner (Dec 5): tests under 30% are tracked, not posted
             return d
     if p_old is not None:   # the old rule (or a test) found it but v0 doesn't back it: log only
         p_old["test"] = True
@@ -634,6 +636,7 @@ def thin_alt(g, kind, line, book):
 
 
 POST_FLOOR_P = 0.15   # owner (Dec 5): betting floor -- under 15% (fair or price) is logged only, never posted
+TEST_FLOOR_P = 0.30   # owner (Dec 5): only test-tier plays at a 30%+ chance (fair and price) are posted
 TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
 TIER_MIN_SRC, TIER_PIN_GAP = 3, 0.02   # owner (Dec 5): 3 sources (Pinnacle check is the extra one)
 
