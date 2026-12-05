@@ -5765,7 +5765,7 @@ def timing_report(now, days=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["movesreport", "gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
+    ap.add_argument("mode", choices=["testalert", "movesreport", "gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
                                      "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
@@ -6088,6 +6088,11 @@ def main():
                 roi = sum((payout(x["odds"], x["book"], x["sport"]) if x["result"] == "win" else -1.0) for x in pk) / len(pk)
                 extra = f" | {len(pk):5d}  {w:5d}  {imp:7.1f}  {roi:+.1%}"
             print(f"  {v:9s} {len(ys):5d}  {br:.4f}  {ll:.4f}{extra}")
+        return
+    if a.mode == "testalert":   # owner (Dec 5): one test post to #value-plays, to confirm Discord works
+        mid = discord_send("🧪 **Test alert** -- the scanner can post here. Live alerts are on (fair line v0). "
+                           "This message isn't a bet.", buttons=False)
+        print("test alert posted" if mid else "test alert FAILED (no message id)")
         return
     if a.mode == "movesreport":   # who moves first, and whose moves the close agrees with -- from our own data
         now = datetime.now(timezone.utc)
