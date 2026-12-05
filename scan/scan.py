@@ -59,8 +59,7 @@ SPORTS = {
                   sd=dict(spread=15.0, total=15.0, tt_home=10.6, tt_away=10.6), max_move=0.0),   # key numbers: exact lines only, like the NFL
     # soccer: 3-way moneyline (home / away / draw, 90 min + stoppage) and half-goal totals. alerts=False: priced
     # and graded but not posted, until its record says it's worth betting.
-    "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, alerts=False,   # owner Dec 5: no EPL alerts (logged + graded only)
-                 espn="soccer/eng.1",
+    "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, espn="soccer/eng.1",
                     kalshi=dict(h2h="KXEPLGAME", total="KXEPLTOTAL", spread="KXEPLSPREAD"), sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
     "ucl":     dict(odds="soccer_uefa_champs_league", novig=None, poly=["ucl"], label="UCL", three_way=True,
                     espn="soccer/uefa.champions", kalshi=dict(h2h="KXUCLGAME", total="KXUCLTOTAL", spread="KXUCLSPREAD"), sd=dict(total=1.7, spread=1.6),
@@ -479,6 +478,7 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
 CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choosy -- main lines only, 4%+, $100+ on offer
+MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
 def v0_fair(sport, g, kind, side, line, book, now):
@@ -531,11 +531,15 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
         if pv < LONGSHOT_P:
             bar = max(bar, BAR_STRICT)
         px_alt = False
+        if sport in MAIN_ONLY_SPORTS and kind != "h2h" and not (kind == "spread" and line == 0):
+            views_ = (g.get("views") or {}).get(kind) or []
+            pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
+            px_alt = kind.startswith("tt_") or not pin_ or line is None or abs(line - pin_[0]) > 1e-9
         if book in CHOOSY:   # owner (Dec 5): ProphetX main lines only, 4%+ (its alternates rarely held up; fills worse)
             bar = max(bar, CHOOSY[book]["bar"])
             views_ = (g.get("views") or {}).get(kind) or []
             pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
-            px_alt = kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
+            px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
