@@ -15,6 +15,7 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 | A5 | Misprice test: does the neutral close move toward each version's fair line on its 2%+ picks | Which fair line spots real mispricing | Dec 1 | Weekly |
 | A6 | Closing-line versions + every book's own close | What to measure CLV against | Nov 29 / Dec 1 | Weekly |
 | A7 | Pinnacle-light (every book 1×, no Pinnacle veto) | Are we relying too much on Pinnacle? | Nov 30 | Weekly |
+| A9 | **Fair line v0 drives the paper alerts** (fresh only, equal weights, real numbers only); old rule kept as logged tests | Simple, robust fair line | Dec 5 | Weekly |
 | A8 | Novig's own live prices in the fair line (replaces the feed's stale copy) — a change to the live rule | Fresher inputs | Nov 30 | — |
 
 ## B. Alternate lines and team totals
@@ -43,6 +44,7 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 | C8 | **When is the fair line good?** Gap between the fair line and the eventual close at 6h / 3h / 1h / 30m / 15m before start | When to trust the fair line, per sport | archive, Dec 4 | ⏳ Dec 7 |
 | C10 | Quick pulls: when an exchange moves within 3 h of start, just that market re-pulled (1 credit) within ~3 min | Catch news/steam between timed pulls | Dec 4 | Weekly |
 | C11 | **Alternate lag after news**: when an exchange's main line moves, how long until that venue's alternates catch up, and would picking off the stale ones have paid (vs close + results) | Stale exchange alternate orders = limit-free edge? | archive | ⏳ Dec 7 |
+| C12 | **Staleness map** (scan/stalemap.py on the archive): every price 2%+ better than fair line v0 from the other venues — by sport, market type, venue, hour, time before start — and whether the close agreed | Where stale prices really happen | Dec 5 | ✅ first run (3 days) · weekly |
 | C9 | Option A credit plan: one morning look, CBB 9–11 AM window, every 15 min in the last 90 min, alternates in the last 2 h, move-triggers only within 3 h | Credits go where lines move | Dec 4 | Weekly |
 
 ## D. Exchanges
