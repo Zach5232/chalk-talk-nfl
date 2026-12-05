@@ -477,6 +477,7 @@ FAR_ALT_PTS, FAR_ALT_BAR = 3.0, 0.04   # 3+ points off Pinnacle's main line, not
 
 
 V0 = os.environ.get("SCAN_FAIR", "v0") == "v0"   # owner (Dec 5): simple v0 fair line drives the (paper) alerts
+CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choosy -- main lines only, 4%+, $100+ on offer
 
 
 def v0_fair(sport, g, kind, side, line, book, now):
@@ -515,7 +516,13 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
         bar = bar_for(book, hrs, sport)
         if pv < LONGSHOT_P:
             bar = max(bar, BAR_STRICT)
-        if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV:
+        px_alt = False
+        if book in CHOOSY:   # owner (Dec 5): ProphetX main lines only, 4%+ (its alternates rarely held up; fills worse)
+            bar = max(bar, CHOOSY[book]["bar"])
+            views_ = (g.get("views") or {}).get(kind) or []
+            pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
+            px_alt = kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
+        if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
             views = (g.get("views") or {}).get(kind) or []
             pin = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
             ppw = None
@@ -4554,6 +4561,8 @@ def watch(minutes, sports):
             for x in q:
                 if x["size"] is not None and x["size"] < MIN_SIZE_USD:
                     continue
+                if x["book"] in CHOOSY and (x["size"] or 0) < CHOOSY[x["book"]]["min_size"]:
+                    continue
                 p = evaluate(s, x["g"], x["kind"], x["side"], x["line"], x["book"], x["odds"], now, x["prob"], allow_test=True)
                 if not p:
                     continue
@@ -4627,6 +4636,8 @@ def watch(minutes, sports):
                     q = exchange_quotes(s, S["games"])
                     for x in q:
                         if x["size"] is not None and x["size"] < MIN_SIZE_USD:
+                            continue
+                        if x["book"] in CHOOSY and (x["size"] or 0) < CHOOSY[x["book"]]["min_size"]:
                             continue
                         p = evaluate(s, x["g"], x["kind"], x["side"], x["line"], x["book"], x["odds"], now, x["prob"], allow_test=True)
                         if p:
