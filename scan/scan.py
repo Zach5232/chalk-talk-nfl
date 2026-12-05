@@ -1879,7 +1879,7 @@ def novig_quotes(sport, games, ml_only=False):
             if not bid.get("price"):
                 continue
             p = 1 - float(bid["price"])          # buy this outcome = sell the other at its best bid
-            size = 0   # Novig's bid qty units aren't documented: no size filter / display
+            size = None   # unknown: Novig's bid qty units aren't documented (Dec 5: 0 was read as $0 and blocked every alert)
             name = me.get("name") or ""
             if m["marketType"] == "TOTAL":
                 t = re.match(r"(Over|Under)\s+([\d.]+)", name)
@@ -2056,7 +2056,7 @@ def poly_quotes(sport, games, ml_only=False):
                 if not ask or not bid:
                     continue
                 p0, p1 = float(ask), 1 - float(bid)        # buy outcome 0 at its ask; outcome 1 = 1 - outcome 0's bid
-                size = 0   # Gamma's liquidity is the whole book, not what's at the best ask
+                size = None   # unknown: Gamma's liquidity is the whole book, not what's at the best ask (Dec 5: 0 was read as $0)
                 title = ev.get("title") or ""
                 if ": " in title and " vs" in title.split(": ", 1)[1]:
                     title = title.split(": ", 1)[1]      # 'Playford: Sweeny vs Delaney' (tennis tournament prefix)
@@ -2554,8 +2554,8 @@ def price_gaps(sport, quotes_, games, now):
     for x in quotes_:
         if x["side"] not in ("a", "b") or x["kind"] not in ("h2h", "spread", "total"):
             continue
-        if x.get("size") is not None and x["size"] < MIN_SIZE_USD:
-            continue      # $0 / tiny on offer: not a price anyone can actually get
+        if x.get("size") is None or x["size"] < MIN_SIZE_USD:
+            continue      # unknown / $0 / tiny on offer: not a price we know anyone can get (no phantom arbs)
         d_ = 1 + payout(x["odds"], x["book"], sport)
         k = (x["gid"], x["kind"], x["line"], x["side"])
         if k not in best or d_ > best[k][0]:
@@ -3227,7 +3227,8 @@ def alert_text(p, g, first=None):
     good = ""
     if p.get("good_to") is not None:
         good = f" · good to {price_str(p['good_to'], p['book'])}"
-    size = f" · ${p['size_usd']:,} avail" if p.get("size_usd") else ""
+    size = (f" · ${p['size_usd']:,} avail" if p.get("size_usd")
+            else " · size unknown -- check depth" if p.get("book") in ("novig", "polymarket") else "")
     at_ = " vs " if SPORTS[p["sport"]].get("odds_prefix") else " @ "   # tennis has no home side
     small = " · 🔹 small edge" if p.get("ev", 1) < BAR else ""
     tier = ""
