@@ -142,10 +142,14 @@ def match(name, names):
 
 
 def book_probs(prices):
-    """De-vig one book's whole field (power method) -> {name: fair chance}."""
+    """De-vig one book's whole field (power method) -> {name: fair chance}.
+    Placeholder prices (-1000 or shorter in a field of 8+, e.g. Betfair's -10000 on teams nobody trades) are dropped,
+    and a book whose field still adds to over 175% is skipped -- backtest Dec 6: Betfair's NBA title feed had them all
+    last season (field total up to 517%), which put the Wizards at 21% and cut the Thunder from 40% to 19%."""
+    prices = {n: o for n, o in prices.items() if not (len(prices) >= 8 and o <= -1000)}
     names = list(prices)
     imps = [S.prob(prices[n]) for n in names]
-    if len(names) < 3 or sum(imps) < 0.9:
+    if len(names) < 3 or sum(imps) < 0.9 or sum(imps) > 1.75:
         return {}
     return dict(zip(names, S.devig_n(imps)))
 
