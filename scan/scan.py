@@ -979,6 +979,36 @@ def _store(path, data, merge=False):
         PLAYSTORE[pid] = d
 
 
+FIXES_FILE = os.environ.get("SCAN_FIXES_FILE", "state/fixes.json")
+
+
+def apply_fixes():
+    """Owner's corrections to the bet record (private repo, branch scanner-fixes: fixes.json, a list of
+    {"fix": id, "play": play id, "set": {...}, "unset": [...]}). Each applies once (the play remembers it); the
+    database copy is updated too. Log: counts only."""
+    try:
+        fixes = json.load(open(FIXES_FILE)) if os.path.exists(FIXES_FILE) else []
+    except Exception:  # noqa: BLE001
+        return
+    n = 0
+    for f in fixes:
+        doc = PLAYSTORE.get(f.get("play"))
+        if doc is None or f.get("fix") in (doc.get("fixes") or []):
+            continue
+        doc.update(f.get("set") or {})
+        for k in f.get("unset") or []:
+            doc.pop(k, None)
+        doc["fixes"] = (doc.get("fixes") or []) + [f["fix"]]
+        doc["_upd"] = datetime.now(timezone.utc).isoformat()
+        try:
+            fs_set(f"scan_plays/{f['play']}", doc)
+        except Exception:  # noqa: BLE001
+            TOUCHED.add(f["play"])
+        n += 1
+    if fixes:
+        log(f"bet record fixes: {n} applied, {len(fixes) - n} already done / not found")
+
+
 def state_load(now=None):
     """Load the memory file. True if usable; then pick up only what changed in the database since it was saved."""
     if STATE_OK[0]:
@@ -1004,6 +1034,7 @@ def state_load(now=None):
             PLAYSTORE[x["_id"]] = {k: v for k, v in x.items() if k != "_id"}
         STATE_OK[0] = True
         log(f"scanner memory: {len(st['plays'])} plays from the private repo + {len(newer)} changed since (database reads)")
+        apply_fixes()
         return True
     except Exception as e:  # noqa: BLE001
         log(f"scanner memory unreadable ({type(e).__name__}): reading the database instead")
