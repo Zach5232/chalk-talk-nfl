@@ -175,6 +175,8 @@ MOVE_TRIGGER = 0.025
 BASE_GAP_MIN = 600         # option A (owner, Dec 4): one early look per sport, then credits go to the hot windows
 HOT_WINDOW_H = 1.5         # last 90 min before a start: sportsbooks / Pinnacle re-pulled every HOT_GAP_MIN
 HOT_GAP_MIN = 15
+HOT_WINDOW_H_WEEKEND = 2.0   # owner (Dec 6): weekends -- credits go to the last 2 hours (Dec 2-6: finds 1-2h out held up
+HOT_GAP_MIN_WEEKEND = 10     # best for sportsbooks, the last hour best for exchanges), re-pulled every 10 min
 MOVE_WINDOW_H = 3          # exchange-move / confirm re-pricing only for games starting within this
 MORNING_WINDOWS = {"ncaab": (9, 11, 20)}
 QUICK_GAP_MIN = 3          # owner (Dec 4): when an exchange moves near game time, re-pull just that market within minutes
@@ -1200,6 +1202,11 @@ def can_spend(st, now, cost=3, urgent=False):
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     spent_today = st["days"].get(today, 0)
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
+    if WEEKEND_WEIGHT != 1:   # owner (Dec 6): bets mostly on weekends -- a weekend day gets WEEKEND_WEIGHT x a weekday
+        d0 = now.astimezone(ET).date()
+        days = [d0 + timedelta(days=i) for i in range(days_left)]
+        units = sum(WEEKEND_WEIGHT if d.weekday() >= 5 else 1 for d in days)
+        allowance = (CREDIT_CAP - st["used"] + spent_today) / units * (WEEKEND_WEIGHT if d0.weekday() >= 5 else 1)
     if today in DAY_BUDGET:   # owner's call for a given day (still under the monthly cap above)
         allowance = DAY_BUDGET[today]
     # pace the day (Dec 3): the US evening slate is where most games are -- don't let morning / soccer pulls use it up
@@ -1212,7 +1219,8 @@ def can_spend(st, now, cost=3, urgent=False):
     return spent_today + cost <= max(allowance * share, 12)
 
 
-DAY_BUDGET = {"2026-12-05": 1500}   # owner (Dec 5, Saturday): "use the credits" -- today's allowance (normal ~540)
+DAY_BUDGET = {"2026-12-05": 1500, "2026-12-06": 1500}   # owner: "use the credits" Sat Dec 5; Sun Dec 6 same ("get the value")
+WEEKEND_WEIGHT = 3.0   # owner (Dec 6): weekends get 3x a weekday's share of what's left (Dec 7-31: ~940 vs ~310)
 GAME_SHARE = [None]   # set each cycle by the watch loop from every sport's schedule
 
 
@@ -4670,14 +4678,16 @@ def watch(minutes, sports):
             pulled = datetime.fromisoformat(S["pulled"]) if S["pulled"] else None
             age_min = (now - pulled).total_seconds() / 60 if pulled else 1e9
             reasons = []
+            wkend = now.astimezone(ET).weekday() >= 5
+            hot_h, hot_gap = (HOT_WINDOW_H_WEEKEND, HOT_GAP_MIN_WEEKEND) if wkend else (HOT_WINDOW_H, HOT_GAP_MIN)
             soon = [k for k, g in upcoming.items()
-                    if datetime.fromisoformat(g["start"]) < now + timedelta(hours=HOT_WINDOW_H)]
+                    if datetime.fromisoformat(g["start"]) < now + timedelta(hours=hot_h)]
             mw = MORNING_WINDOWS.get(s)
             et_h = now.astimezone(ET).hour
             if (age_min >= BASE_GAP_MIN and upcoming) or age_min >= 12 * 60:
                 reasons.append("baseline")
-            elif soon and age_min >= HOT_GAP_MIN:   # option A: the last 90 min before a start, every 15 min
-                reasons.append(f"hot window ({len(soon)} game(s) within {HOT_WINDOW_H:g}h)")
+            elif soon and age_min >= hot_gap:   # option A: the last 90 min before a start, every 15 min (weekends 2h / 10)
+                reasons.append(f"hot window ({len(soon)} game(s) within {hot_h:g}h)")
             elif mw and mw[0] <= et_h < mw[1] and upcoming and age_min >= mw[2]:
                 reasons.append(f"morning window {mw[0]}-{mw[1]} ET")
             elif not upcoming and age_min >= EMPTY_RETRY_MIN:   # an empty pull (or a new day): look again soon
