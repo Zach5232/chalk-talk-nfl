@@ -147,9 +147,9 @@ def series(pa, sims, rng):
     return wins_a == 4
 
 
-def simulate(lg, games, conf, div, sims=10000, seed=7, prior=None, k=2.0):
+def simulate(lg, games, conf, div, sims=10000, seed=7, prior=None, k=2.0, asof=None):
     teams = sorted(conf)
-    r, hfa, n_fit = ratings(games, teams, prior, k)
+    r, hfa, n_fit = ratings(games, teams, prior, k, asof)
     rng = np.random.default_rng(seed)
     T = len(teams); idx = {t: i for i, t in enumerate(teams)}
     R = np.array([r[t] for t in teams])[None, :] + rng.normal(0, RATING_NOISE[lg], (sims, T))

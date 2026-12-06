@@ -5995,7 +5995,7 @@ def timing_report(now, days=30):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["testalert", "movesreport", "gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
-                                     "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "pullprobe", "futures"])
+                                     "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "futhist", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
     ap.add_argument("--sports", default=os.environ.get("SCAN_SPORTS") or ",".join(SPORTS))
@@ -6125,6 +6125,34 @@ def main():
                   f"{len(evs) if isinstance(evs, list) else evs}, games per book {cnt}")
             if not r.ok:
                 print("  body:", r.text[:200].replace(key, "***"))
+        return
+    if a.mode == "futhist":   # owner (Dec 6, "run it"): last season's futures odds for the fair-price backtest -> private
+        # archive only (paid odds never in this log). 24 snapshots x 4 regions x 10 = ~960 credits, once.
+        import gzip
+        key = os.environ.get("ODDS_API_KEY")
+        plan = {"americanfootball_nfl_super_bowl_winner": ["2025-10-15", "2025-11-15", "2025-12-06", "2026-01-01", "2026-01-15", "2026-02-01"],
+                "americanfootball_ncaaf_championship_winner": ["2025-10-15", "2025-11-01", "2025-11-15", "2025-12-01", "2025-12-08", "2026-01-01"],
+                "basketball_nba_championship_winner": ["2025-12-06", "2026-01-15", "2026-02-15", "2026-03-15"],
+                "icehockey_nhl_championship_winner": ["2025-12-06", "2026-01-15", "2026-02-15", "2026-03-15"]}
+        out_dir = os.path.join(ARCHIVE_DIR, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        os.makedirs(out_dir, exist_ok=True)
+        spent = 0
+        for okey, days in plan.items():
+            for d in days:
+                path = os.path.join(out_dir, f"futhist_{okey}_{d}.json.gz")
+                r = requests.get(f"https://api.the-odds-api.com/v4/historical/sports/{okey}/odds", timeout=60, params=dict(
+                    apiKey=key, regions="us,us2,us_ex,eu", markets="outrights", oddsFormat="american", date=f"{d}T17:00:00Z"))
+                c = int(r.headers.get("x-requests-last") or 0)
+                spent += c
+                if not r.ok:
+                    log(f"futhist {okey} {d}: HTTP {r.status_code}")
+                    continue
+                js = r.json()
+                with gzip.open(path, "wt") as fh:
+                    json.dump(js, fh)
+                ev = js.get("data") or []
+                log(f"futhist {okey} {d}: {len(ev)} event(s), {len({b['key'] for e in ev for b in e.get('bookmakers', [])})} books, {c} credits")
+        log(f"futhist: {spent} credits; used this month {r.headers.get('x-requests-used')}")
         return
     if a.mode == "futprobe":   # futures (outright) markets on the Odds API and which books price them (keys/counts only)
         key = os.environ.get("ODDS_API_KEY")
