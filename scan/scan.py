@@ -3050,6 +3050,11 @@ def _answer(it):
             if it["data"]["custom_id"] == "nofunds":
                 TAPS.put((mid, "nofunds", None, None, None))
                 return note("Noted: no funds at that book 💸 (tracked separately)")
+            if it["data"]["custom_id"] == "cashout":
+                return reply({"type": 9, "data": {"custom_id": f"cashout:{mid}", "title": "Cash-out offer", "components": [
+                    {"type": 1, "components": [{"type": 4, "custom_id": "offer", "style": 1, "required": True,
+                                                "max_length": 10, "label": "What the book offers you ($)",
+                                                "placeholder": "e.g. 42.50"}]}]}})
             if it["data"]["custom_id"] == "moved":
                 x_ = MSG_DOC.get(mid) or {}
                 comps = [{"type": 1, "components": [{"type": 4, "custom_id": "price", "style": 1, "required": False,
@@ -3086,6 +3091,8 @@ def _answer(it):
                 {"type": 1, "components": [{"type": 4, "custom_id": "book", "style": 1, "required": False, "max_length": 20,
                                             "label": "Book, if not the alert's (blank = same)",
                                             "placeholder": BOOK_NAMES.get(x["book"], x["book"])[:100] or "same"}]}]}})
+        if it["type"] == 5 and it["data"]["custom_id"].startswith("cashout:"):
+            return note(cashout_answer(it["data"]["custom_id"].split(":", 1)[1], modal_values(it["data"]["components"])))
         if it["type"] == 5 and it["data"]["custom_id"].startswith("moved:"):
             mid = it["data"]["custom_id"].split(":", 1)[1]
             vals = {c["components"][0]["custom_id"]: c["components"][0].get("value", "").strip()
@@ -3125,6 +3132,32 @@ def _answer(it):
             return note(f"Logged ✅ ${stake:g} at {price_str(odds, shown, pr)}" + (f" @ {BOOK_NAMES.get(bk, bk)}" if bk else ""))
     except Exception as e:  # noqa: BLE001
         log(f"button answer failed: {type(e).__name__}")
+
+
+def cashout_answer(mid, vals):
+    """A futures cash-out offer vs what holding is worth at the board's latest fair line (owner, Dec 6)."""
+    try:
+        offer = float((vals.get("offer") or "").replace("$", "").replace(",", "").strip())
+    except ValueError:
+        return "Couldn't read that -- dollars like 42.50. Tap Cash-out offer again."
+    x = MSG_DOC.get(mid) or {}
+    try:
+        x = (fs_get(f"scan_plays/{x['_id']}") or x) if x.get("_id") else x   # the board's latest numbers
+    except Exception:  # noqa: BLE001
+        pass
+    hold, win, fair = x.get("hold_usd"), x.get("win_usd"), x.get("fair_now") or x.get("p_fair")
+    if hold is None:
+        return ("No hold value on this bet yet -- it shows up after the next daily futures board. "
+                f"Rule of thumb: take a cash-out only above {fair:.1%} × what it pays." if fair else
+                "No hold value on this bet yet -- it shows up after the next daily futures board.")
+    d = offer - hold
+    if d >= 0:
+        return (f"✅ **Take it** -- ${offer:,.2f} is ${d:,.2f} more than holding is worth (${hold:,.2f} = "
+                f"{fair:.1%} fair × ${win:,.2f}). The book's offer is ahead of the market.")
+    return (f"❌ **Hold** -- ${offer:,.2f} is ${-d:,.2f} under what the bet is worth (${hold:,.2f} = {fair:.1%} fair × "
+            f"${win:,.2f}). Cashing out gives the book that ${-d:,.2f}" +
+            (" -- unless the swing is too big for your bankroll; then a Kalshi 'No' hedge is usually cheaper."
+             if (win or 0) >= 0.10 * BANKROLL else "."))
 
 
 GW = [None]            # the live gateway socket (for the bot's status line)

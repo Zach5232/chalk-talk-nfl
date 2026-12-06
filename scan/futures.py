@@ -379,14 +379,20 @@ def board_thread(st):
     return _BTH[0] or futures_channel()
 
 
-def post(text, edit_id=None, buttons=False, ch=None):
+CASHOUT_ROW = {"type": 1, "components": [{"type": 2, "style": 2, "label": "Cash-out offer", "custom_id": "cashout",
+                                          "emoji": {"name": "💵"}}]}
+CASHOUT_FROM = "2026-12-07"   # the running scanner learns the button at its 7 AM hand-off; before that a tap opens 'Log your bet'
+HEDGE_AT = 0.10          # show the Kalshi lock-in once a bet could win 10%+ of the bankroll
+
+
+def post(text, edit_id=None, buttons=False, ch=None, comps=None):
     if S.DRY or not S.BOT:
         print("   [futures]" + (" [edit]" if edit_id else ""), text.replace("\n", " | ")[:400])
         return edit_id or f"dry-{abs(hash(text)) % 10**8}"
     ch = ch or futures_channel()
     if not ch:
         return None
-    body = {"content": text[:1990], **({"components": S.BUTTONS} if buttons else {})}
+    body = {"content": text[:1990], **({"components": S.BUTTONS} if buttons else {}), **({"components": comps} if comps else {})}
     if edit_id:
         try:
             S.bot("PATCH", f"/channels/{ch}/messages/{edit_id}", json=body)
@@ -575,20 +581,37 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
         then_f = x.get("p_fair") or r["fair"]
         then_v = sum((b.get("stake") or 0) * (then_f * (1 + S.payout(b.get("odds") or x["odds"], b.get("book") or x["book"],
                                                                           fee_sport)) - 1) for b in bets) / tot
+        # cash out or hold: what the bet is worth at today's fair line, in dollars (owner, Dec 6)
+        win_usd = sum((b.get("stake") or 0) * (1 + S.payout(b.get("odds") or x["odds"], b.get("book") or x["book"], fee_sport))
+                      for b in bets)
+        hold_usd = r["fair"] * win_usd
+        btn_ok = datetime.now(S.ET).strftime("%Y-%m-%d") >= CASHOUT_FROM
         base = x.get("msg_text") or x.get("msg_base") or ""
         stale_note = "🚫 **No longer a play" in base
-        if x.get("value_now") is not None and abs(x["value_now"] - now_v) < 0.005 and not stale_note:
+        if (x.get("value_now") is not None and abs(x["value_now"] - now_v) < 0.005 and not stale_note
+                and x.get("hold_usd") is not None and (x.get("cashout_btn") or not btn_ok)):
             continue          # no real change since the last edit
         icon = "📈" if now_v >= then_v else "📉"
         vline = (f"{icon} **Your bet now: {now_v:+.1%}** (was {then_v:+.1%} when you bet · fair "
                  f"{pct(then_f)} → {pct(r['fair'])}, {datetime.now(S.ET).strftime('%b %-d')})")
         if x.get("status_line") and x["status_line"] not in base:
             base += f"\n{x['status_line']}"
+        cline = (f"💵 **Hold value ${hold_usd:,.2f}** (pays ${win_usd:,.2f} if it wins) · a cash-out is only worth "
+                 f"taking above ${hold_usd:,.2f} " + ("-- tap Cash-out offer to check one" if btn_ok else ""))
+        ks = (ev.get("sels") or {}).get(x.get("home")) or {}
+        if win_usd - tot >= HEDGE_AT * S.BANKROLL and ks.get("bid"):
+            q = 1 - ks["bid"]                       # Kalshi 'No' costs 1 - the Yes bid
+            c = q + 0.07 * q * (1 - q)              # + Kalshi's fee
+            locked = win_usd * (1 - c)              # buy win_usd 'No' contracts: same money back either way
+            cline += (f"\n🛡️ Lock in **${locked:,.2f}** either way: buy {win_usd:,.0f} 'No' on Kalshi at {q * 100:.0f}¢ "
+                      f"(${win_usd * c:,.2f}) -- costs ${hold_usd - locked:,.2f} of value vs holding")
         base = "\n".join(ln for ln in base.split("\n")
-                         if not ln.startswith(("📈 **Your bet now", "📉 **Your bet now", "🚫 **No longer a play")))
+                         if not ln.startswith(("📈 **Your bet now", "📉 **Your bet now", "🚫 **No longer a play",
+                                               "💵 **Hold value", "🛡️ Lock in")))
         x["msg_text"] = base
-        post(base + "\n" + vline, edit_id=x["msg_id"])
-        x.update(value_now=round(now_v, 4), value_line=vline)
+        post(base + "\n" + vline + "\n" + cline, edit_id=x["msg_id"], comps=S.BUTTONS + [CASHOUT_ROW] if btn_ok else None)
+        x.update(cashout_btn=btn_ok, value_now=round(now_v, 4), value_line=vline, hold_usd=round(hold_usd, 2), win_usd=round(win_usd, 2),
+                 fair_now=round(r["fair"], 5))
         S.fs_set(f"scan_plays/{pid}", {k: v for k, v in x.items() if k != "_id"})
     return n
 
