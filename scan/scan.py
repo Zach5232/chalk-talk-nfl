@@ -645,7 +645,8 @@ def thin_alt(g, kind, line, book):
 
 
 POST_FLOOR_P = 0.15   # owner (Dec 5): betting floor -- under 15% (fair or price) is logged only, never posted
-TEST_FLOOR_P = 0.30   # owner (Dec 5): only test-tier plays at a 30%+ chance (fair and price) are posted
+TEST_FLOOR_P = 0.30   # owner (Dec 5, kept for good Dec 6): only test-tier plays at a 30%+ chance (fair and price) are
+# posted. Replay Dec 2-6: far alternates at 15-30% lost 11.5% (898 plays)
 TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
 TIER_MIN_SRC, TIER_PIN_GAP = 3, 0.02   # owner (Dec 5): 3 sources (Pinnacle check is the extra one)
 
