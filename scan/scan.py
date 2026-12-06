@@ -484,6 +484,9 @@ FAR_EX = {"books": {"kalshi", "polymarket"}, "pts": 3.0, "min_p": 0.35}   # owne
 MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
+FAR_NO_POLY = {"pts": 3.0, "books": {"polymarket"}}   # far alternates (3+ pts off Pinnacle's line): fair without these
+
+
 def v0_fair(sport, g, kind, side, line, book, now):
     """Fair line v0: fresh prices only, every source counted equally (books, Pinnacle, exchanges' live prices), the
     book being priced left out; spreads / totals / team totals only at numbers that real prices cover (exact, or
@@ -502,6 +505,12 @@ def v0_fair(sport, g, kind, side, line, book, now):
         return (pa if side == "a" else 1 - pa), len(use)
     exv = [v[:4] for v in ((g.get("exviews") or {}).get(kind) or {}).values()
            if (now - datetime.fromisoformat(v[4])).total_seconds() <= EXVIEW_MAX_MIN * 60]
+    pin_ = [l0 for bk, w, l0, q in views if bk == SHARP and l0 is not None]
+    if line is not None and pin_ and abs(line - pin_[0]) >= FAR_NO_POLY["pts"]:
+        # owner (Dec 6): no Polymarket in far alternates' fair line -- replay Dec 2-6: it was the highest source on
+        # most of them; far plays with it in the fair lost 12.5%, the 810 plays this cuts lost 12.7%
+        views = [x for x in views if x[0] not in FAR_NO_POLY["books"]]
+        exv = [x for x in exv if x[0] not in FAR_NO_POLY["books"]]
     av = alt_variants(sport, kind, views, line, side, book, exv)
     v = av.get("i_equal")
     if not v or v[1] < 2:
