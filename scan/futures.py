@@ -525,3 +525,52 @@ def dashboards(board, st):
     st["dash_ch"] = bch
     if _BTH[0]:
         st["board_thread"] = _BTH[0]
+
+
+def clv_report():
+    """Futures CLV (owner, Dec 6): every futures alert this season -- did the board's fair line move toward it after it
+    posted? From the board's daily snapshots (scan_futures/<market>_<event>_<day>). Detail -> the private trophy room;
+    the log gets counts only."""
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(S.ET).date()
+    alerts = [x for x in S.fs_recent("scan_plays", "start", now.isoformat()) if x.get("kind") == "future" and x.get("alerted_at")]
+    rows = []
+    for x in alerts:
+        snap = f"{x['fut']}_{re.sub(r'[^A-Za-z0-9]', '', x['event_id']) or 'x'}"
+        d0 = datetime.fromisoformat(x["alerted_at"]).astimezone(S.ET).date()
+        path = []
+        d = d0
+        while d <= today:
+            doc = S.fs_get(f"scan_futures/{snap}_{d.strftime('%Y-%m-%d')}") or {}
+            f = (doc.get("fair") or {}).get(x.get("home"))
+            if f is not None:
+                path.append((d, f))
+            d += timedelta(days=1)
+        if not path:
+            continue
+        sport = x["sport"] if x["sport"] != "golf" else "nfl"
+        pay = S.payout(x["odds"], x["book"], sport)
+        f0, f1 = x["p_fair"], path[-1][1]
+        rows.append(dict(x=x, f0=f0, f1=f1, ev0=f0 * (1 + pay) - 1, ev1=f1 * (1 + pay) - 1, days=(path[-1][0] - d0).days,
+                         be=1 / (1 + pay)))
+    if not rows:
+        return S.log("futclv: no alerts with snapshots")
+    up = [r for r in rows if r["f1"] > r["f0"] + 1e-4]
+    dn = [r for r in rows if r["f1"] < r["f0"] - 1e-4]
+    still = [r for r in rows if r["ev1"] > 0]
+    real = [r for r in rows if r["f0"] >= MIN_FAIR]
+    lines = [f"### 📊 Futures CLV -- {len(rows)} alerts since they posted (board's fair line then vs now)",
+             f"Fair moved **toward** the alert on {len(up)}, against on {len(dn)}, flat {len(rows) - len(up) - len(dn)}. "
+             f"Still +EV at the alert price now: **{len(still)} of {len(rows)}**. "
+             f"Average fair change {sum(r['f1'] - r['f0'] for r in rows) / len(rows) * 100:+.2f} pts "
+             f"(alerts with fair {pct(MIN_FAIR)}+: {sum(r['f1'] - r['f0'] for r in real) / max(len(real), 1) * 100:+.2f} pts, n {len(real)}).",
+             "```", f"{'alert':34s} {'price':>7s} {'fair then':>9s} {'now':>6s} {'EV then':>8s} {'now':>7s} {'days':>4s}  bet"]
+    for r in sorted(rows, key=lambda r: -(r["ev1"] - r["ev0"])):
+        x = r["x"]
+        lines.append(f"{x['label'][:34]:34s} {odds_str(x['odds']):>7s} {r['f0']:9.1%} {r['f1']:6.1%} {r['ev0']:+8.1%} "
+                     f"{r['ev1']:+7.1%} {r['days']:4d}  {'✅' if x.get('taken') else ''}")
+    lines.append("```")
+    msg = "\n".join(lines)
+    for i in range(0, len(msg), 1900):
+        S.report_send(msg[i:i + 1900] if i == 0 else "```\n" + msg[i:i + 1900].strip("`\n") + "\n```")
+    S.log(f"futclv: {len(rows)} alerts; fair toward {len(up)}, against {len(dn)}; still +EV {len(still)}")

@@ -5995,7 +5995,7 @@ def timing_report(now, days=30):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["testalert", "movesreport", "gradenow", "paperreport", "deepdive", "variants", "calib", "teamprobe", "watchdog", "soccerprobe", "sharpprobe", "closefix", "whatif", "jrimport", "betfile", "sweat", "boostparlay", "scoreparlay", "parlaycheck", "mgmboost", "fdboost", "promo", "watch", "pull", "grade", "books", "cbbbooks", "taken", "cfbrecord", "timing", "day",
-                                     "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "futhist", "pullprobe", "futures"])
+                                     "altprobe", "fields", "pxprobe", "mybooks", "listen", "yday", "whygone", "bookprobe", "circatest", "sharpstudy", "futprobe", "futhist", "futclv", "pullprobe", "futures"])
     ap.add_argument("sport", nargs="?", default="")
     ap.add_argument("--minutes", type=float, default=330)
     ap.add_argument("--sports", default=os.environ.get("SCAN_SPORTS") or ",".join(SPORTS))
@@ -6126,6 +6126,9 @@ def main():
             if not r.ok:
                 print("  body:", r.text[:200].replace(key, "***"))
         return
+    if a.mode == "futclv":   # futures alerts: has the board's fair line moved toward them since? (trophy room)
+        import futures
+        return futures.clv_report()
     if a.mode == "futhist":   # owner (Dec 6, "run it"): last season's futures odds for the fair-price backtest -> private
         # archive only (paid odds never in this log). 24 snapshots x 4 regions x 10 = ~960 credits, once.
         import gzip
