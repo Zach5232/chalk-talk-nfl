@@ -70,11 +70,50 @@ MARKETS = [
     ("pgachamp", "PGA Championship", "golf", None, "golf_pga_championship_winner"),
     ("usopen", "US Open (golf)", "golf", None, "golf_us_open_winner"),
     ("open", "The Open", "golf", None, "golf_the_open_championship_winner"),
+    # awards + win totals (owner, Dec 6): no sportsbook prices on the Odds API -- Kalshi + Polymarket only
+    ("nflmvp", "NFL MVP", "nfl", "KXNFLMVP", None), ("nflopoy", "NFL Offensive POY", "nfl", "KXNFLOPOTY", None),
+    ("nfldpoy", "NFL Defensive POY", "nfl", "KXNFLDPOTY", None), ("nfloroy", "NFL Offensive ROY", "nfl", "KXNFLOROTY", None),
+    ("nfldroy", "NFL Defensive ROY", "nfl", "KXNFLDROTY", None), ("nflcpoy", "NFL Comeback POY", "nfl", "KXNFLCPOTY", None),
+    ("nflcoy", "NFL Coach of the Year", "nfl", "KXNFLCOTY", None),
+    ("nflwins", "NFL win totals", "nfl", "KXNFLWINS", None),
+    ("nbamvp", "NBA MVP", "nba", "KXNBAMVP", None), ("nbaroy", "NBA Rookie of the Year", "nba", "KXNBAROY", None),
+    ("nbadpoy", "NBA Defensive POY", "nba", "KXNBADPOY", None), ("nbacoy", "NBA Coach of the Year", "nba", "KXNBACOY", None),
+    ("nbawins", "NBA win totals", "nba", "KXNBAWINS", None),
+    ("hart", "Hart (NHL MVP)", "nhl", "KXNHLHART", None), ("calder", "Calder (NHL rookie)", "nhl", "KXNHLCALDER", None),
+    ("norris", "Norris (NHL defenseman)", "nhl", "KXNHLNORRIS", None), ("vezina", "Vezina (NHL goalie)", "nhl", "KXNHLVEZINA", None),
+    ("artross", "Art Ross (NHL points)", "nhl", "KXNHLROSS", None), ("richard", "Rocket Richard (NHL goals)", "nhl", "KXNHLRICHARD", None),
+    ("heisman", "Heisman", "ncaaf", "KXHEISMAN", None), ("cfbcoy", "CFB Coach of the Year", "ncaaf", "KXNCAAFCOTY", None),
 ]
+# Polymarket event per market (free, no credits): a second price next to Kalshi where no book prices it
+POLY_SLUG = {"nflmvp": "pro-football-2026-mvp-winner",
+             "nflopoy": "pro-football-2026-27-ap-offensive-player-of-the-year-winner",
+             "nfldpoy": "pro-football-2026-27-ap-defensive-player-of-the-year-winner",
+             "nfloroy": "pro-football-2026-27-ap-offensive-rookie-of-the-year-winner",
+             "nfldroy": "pro-football-2026-27-ap-defensive-rookie-of-the-year-winner",
+             "nflcpoy": "pro-football-2026-27-ap-comeback-player-of-the-year-winner",
+             "nflcoy": "pro-football-2026-27-ap-coach-of-the-year-winner",
+             "nbamvp": "nba-2026-27-mvp", "nbaroy": "nba-2026-27-rookie-of-the-year-20260624161716143",
+             "nbadpoy": "nba-2026-27-defensive-player-of-the-year", "nbacoy": "nba-2026-27-coach-of-the-year",
+             "hart": "nhl-hart-memorial-trophy-winner-2026-27", "calder": "nhl-2026-27-calder-trophy-20260625172243021",
+             "norris": "nhl-james-norris-memorial-trophy-winner-2026-27", "vezina": "nhl-vezina-trophy-winner-2026-27",
+             "artross": "nhl-art-ross-trophy-winner-2026-27", "richard": "nhl-maurice-rocket-richard-trophy-winner-2026-27",
+             "heisman": "ncaa-football-2026-heisman-award-winner-20260731185656435",
+             "cfbcoy": "ncaa-football-coach-of-the-year-20260803150734256"}
+WIN_KEYS = {"nflwins", "nbawins"}
+# on the board, snapshotted daily and archived, but no alerts until the owner OKs a rule for them (Dec 6): the fair
+# line here is two prediction markets, and Polymarket is the source that hurt us on far alternates
+BOARD_ONLY = set(POLY_SLUG) | WIN_KEYS
+POLY_MAX_SPREAD = 0.15     # a wider Polymarket book is no price at all
+
+
+def tight(sel):
+    """A quote worth counting in a fair line: spread no wider than 2c or a quarter of the price (Dec 6: Kalshi's
+    Kucherov Hart quote is 0.3c / 10c -- a 5% 'mid' nobody trades at)."""
+    return sel.get("mid") and (sel.get("spread") or 1) <= max(0.02, 0.25 * sel["mid"])
 WEIGHT = {"pinnacle": 3.0, "betfair_ex_eu": 3.0, "lowvig": 1.5}
 SHARP_BOOKS = {"pinnacle", "betfair_ex_eu"}
 KALSHI_ANCHOR = {"cfb", "mm"}
-PROP_KEYS = {"nflpo", "nfl1", "nbapo", "nhlpo", "cfp", "cfpqf", "cfpsf", "mmround"}   # many teams can hit: no 100% total           # no sharp book prices these on the Odds API: Kalshi anchors the fair line
+PROP_KEYS = {"nflpo", "nfl1", "nbapo", "nhlpo", "cfp", "cfpqf", "cfpsf", "mmround", "nflwins", "nbawins"}   # many teams can hit: no 100% total           # no sharp book prices these on the Odds API: Kalshi anchors the fair line
 BAR, BAR_LONG, LONG_P = 0.05, 0.08, 0.03
 MIN_FAIR = 0.03            # no alerts on picks under a 3% fair chance -- longshot prices are where the noise lives
 MAX_EV = 0.25              # an 'edge' above this on a future is a pricing mistake, not value
@@ -111,6 +150,70 @@ def kalshi_events(series):
             break
         time.sleep(0.2)
     return out
+
+
+GAMMA = "https://gamma-api.polymarket.com"
+
+
+def _poly_sel(m):
+    try:
+        bid, ask = float(m.get("bestBid") or 0), float(m.get("bestAsk") or 0)
+    except (TypeError, ValueError):
+        return None
+    if m.get("closed") or not 0 < ask < 1 or bid <= 0 or ask - bid > POLY_MAX_SPREAD:
+        return None
+    return dict(bid=bid, ask=ask, mid=(bid + ask) / 2, spread=ask - bid)
+
+
+def poly_event(slug):
+    """{name: dict(bid, ask, mid, spread)} for one Polymarket event (each outcome is its own yes/no market)."""
+    d = S._get(f"{GAMMA}/events", dict(slug=slug)) or []
+    ev = d[0] if isinstance(d, list) and d else {}
+    out = {}
+    for m in ev.get("markets") or []:
+        sel = _poly_sel(m)
+        if sel and m.get("groupItemTitle"):
+            out[m["groupItemTitle"].strip()] = sel
+    return out
+
+
+def poly_nfl_wins():
+    """{team full name: {"N+ wins": sel}} -- Polymarket's 'more than 8.5 wins' is Kalshi's '9+ wins'."""
+    out = {}
+    for page in (1, 2, 3):
+        d = S._get(f"{GAMMA}/public-search", dict(q="2026 Win Total", limit_per_type=50, events_status="active",
+                                                    page=page)) or {}
+        evs = d.get("events") or []
+        for e in evs:
+            if not (e.get("slug") or "").startswith("pro-football-") or "win-total" not in e["slug"]:
+                continue
+            for m in e.get("markets") or []:
+                g = re.match(r"Will the (.+?) (?:have|win) more than ([0-9.]+) (?:wins|games)", m.get("question") or "")
+                sel = _poly_sel(m)
+                if g and sel:
+                    out.setdefault(g.group(1), {})[f"{int(float(g.group(2)) + 0.5)}+ wins"] = sel
+        if len(evs) < 50:
+            break
+    return out
+
+
+def poly_for(key, evs):
+    """Polymarket prices per Kalshi event of this market ({event_ticker: {name: sel}}); {} when there are none."""
+    try:
+        if key in POLY_SLUG and len(evs) == 1:
+            return {next(iter(evs)): poly_event(POLY_SLUG[key])}
+        if key == "nflwins":
+            teams = poly_nfl_wins()
+            out = {}
+            for et, ev in evs.items():   # Kalshi: 'Will the New York G pro football team ...' -> 'New York Giants'
+                g = re.match(r"Will the (.+?) pro football team", ev.get("title") or "")
+                hit = [t for t in teams if g and t.startswith(g.group(1))]
+                if len(hit) == 1:
+                    out[et] = teams[hit[0]]
+            return out
+    except Exception as e:  # noqa: BLE001 -- Polymarket down never stops the board
+        S.log(f"futures [{key}] polymarket: {type(e).__name__}")
+    return {}
 
 
 def odds_outright(okey):
@@ -154,8 +257,9 @@ def book_probs(prices):
     return dict(zip(names, S.devig_n(imps)))
 
 
-def price_market(key, sport, sels, books):
-    """Fair chance per Kalshi/odds name, plus every bettable price. Returns (rows, anchored)."""
+def price_market(key, sport, sels, books, poly=None):
+    """Fair chance per Kalshi/odds name, plus every bettable price. Returns (rows, anchored).
+    `poly`: Polymarket prices for the same event (awards / win totals), a source and a place to bet."""
     names = list(sels) or sorted({n for b in books.values() for n in b})
     canon = {}   # book outcome name -> our name
     for b in books.values():
@@ -175,16 +279,30 @@ def price_market(key, sport, sels, books):
         if winner and ksum > 0:
             m = m / ksum   # a winner field must add to 100%
         wk = 2.0 if (sels[n].get("spread") or 1) <= 0.06 else 1.0
+        if key in BOARD_ONLY and not tight(sels[n]):
+            continue
         if books and sels[n]["mid"] < KALSHI_MIN_MID:
             continue   # Kalshi longshots trade at 1-2c no matter what (1c tick, lottery buyers): books price those
         acc.setdefault(n, []).append((wk if key not in KALSHI_ANCHOR else 3.0, m, "kalshi"))
+    pmap = {}   # our name -> Polymarket name
+    for pn in (poly or {}):
+        n = match(pn, names) if sels else pn
+        if n and n not in pmap.values():
+            pmap[pn] = n
+    # raw mids, not scaled by their own sum: Polymarket often lists only part of a field (no Shanahan in its NFL
+    # Coach of the Year on Dec 6), and scaling a partial field up inflates everyone in it
+    pmid = {pn: poly[pn]["mid"] for pn in pmap if tight(poly[pn])}
+    for pn, m in pmid.items():
+        if m < KALSHI_MIN_MID and pmap[pn] in kal_mid:
+            continue   # same 1c-longshot noise as Kalshi
+        acc.setdefault(pmap[pn], []).append((2.0 if poly[pn]["spread"] <= 0.06 else 1.0, m, "polymarket"))
     rows = []
     for n, xs in acc.items():
         if not xs:
             continue
         fair = sum(w * p for w, p, _ in xs) / sum(w for w, _, _ in xs)
         rows.append(dict(name=n, fair=fair, srcs={bk for _, _, bk in xs}))
-    if winner:
+    if winner and key not in BOARD_ONLY:   # board-only fields drop loose quotes: rescaling what's left inflates it
         tot = sum(r["fair"] for r in rows) or 1
         for r in rows:
             r["fair"] /= tot
@@ -198,6 +316,9 @@ def price_market(key, sport, sels, books):
         s = sels.get(r["name"])
         if s:
             offers.append(("kalshi", S.american(s["ask"]), s["ask"]))
+        pn = next((x for x, n in pmap.items() if n == r["name"]), None)
+        if pn:
+            offers.append(("polymarket", S.american(poly[pn]["ask"]), poly[pn]["ask"]))
         r["offers"] = offers
     return rows, anchored and bool(books or key in KALSHI_ANCHOR)
 
@@ -336,6 +457,7 @@ def run(force=False):
     for key, label, sport, series, okey in MARKETS:
         try:
             evs = kalshi_events(series) if series else {}
+            polys = poly_for(key, evs)
             books, c = odds_outright(okey) if okey else ({}, 0)
             credits += c
         except Exception as e:  # noqa: BLE001 -- one market down never stops the board
@@ -345,7 +467,7 @@ def run(force=False):
         fairs = {}
         for et, ev in groups:
             sub = label + (f" · {round_label(et)}" if len(groups) > 1 else "")
-            rows, anchored = price_market(key, sport, ev["sels"], books if len(groups) == 1 else {})
+            rows, anchored = price_market(key, sport, ev["sels"], books if len(groups) == 1 else {}, polys.get(et))
             if not rows:
                 continue
             rows.sort(key=lambda r: -r["fair"])
@@ -364,7 +486,7 @@ def run(force=False):
         # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
         # sim vs Kalshi vs Pinnacle / Circa / Betfair / all books; paid odds never go in this public repo's logs)
         S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
-                                       fair=fairs), now)
+                                       poly=polys, fair=fairs), now)
     dashboards(board, st)
     S.fs_set("scan_state/futures", dict(st, day=today, at=now.isoformat()))
     S.log(f"futures: {sum(len(v) for v in board.values())} markets, {alerts} alert(s)/update(s), {credits} credits")
@@ -388,6 +510,8 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
             continue
         bk, odds, pr, e = b
         bar = BAR_LONG if r["fair"] < LONG_P else BAR
+        if key in BOARD_ONLY:
+            continue   # awards / win totals: board only until the owner OKs an alert rule
         if r["fair"] < MIN_FAIR or e < bar or e > MAX_EV or (len(r["srcs"]) < 2 and key not in KALSHI_ANCHOR):
             continue
         if bk == "kalshi" and key in KALSHI_ANCHOR:
@@ -485,8 +609,29 @@ def dashboards(board, st):
         lines = ["\u200b", f"# {SPORT_LABEL.get(sport, sport)} futures",
                  f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · fair chance · 7-day move · fair odds · best price · "
                  "✅ better than fair (under the 5% bar) · 🎯 posted as a play"]
+        wins_done = set()
         for sub, rows in mkts:
             key = next((k for k, lab, *_ in MARKETS if sub.startswith(lab)), "")
+            if key in WIN_KEYS:   # one line per team: the rungs still in doubt
+                if key in wins_done:
+                    continue
+                wins_done.add(key)
+                lab = next(lab for k, lab, *_ in MARKETS if k == key)
+                lines += ["", f"### {lab} (Kalshi + Polymarket)"]
+                for sub2, rows2 in mkts:
+                    if not sub2.startswith(lab):
+                        continue
+                    live = sorted([r for r in rows2 if 0.10 <= r["fair"] <= 0.90],
+                                  key=lambda r: int(re.sub(r"\D", "", r["name"]) or 0))
+                    if live:
+                        bits = []
+                        for r in live[:4]:
+                            b = r.get("best")
+                            ok = b and 0.005 <= b[3] <= MAX_EV and len(r["srcs"]) >= 2
+                            bits.append(f"{r['name'].replace(' wins', '')} **{pct(r['fair'])}**"
+                                        + (f" ✅ {S.BOOK_NAMES.get(b[0], b[0])} +{b[3]:.1%}" if ok else ""))
+                        lines.append(f"• {sub2.split(' · ')[-1]} — " + " · ".join(bits))
+                continue
             if key in PROP_KEYS:   # make-the-playoffs style: the contested teams, not the locks
                 show = [r for r in rows if 0.10 <= r["fair"] <= 0.90][:14] or rows[:8]
             else:
@@ -499,7 +644,9 @@ def dashboards(board, st):
                     mv = f" ({'▲' if r['move'] > 0 else '▼'}{abs(r['move']) * 100:.1f})"
                 b = r.get("best")
                 good = ""
-                if b and b[3] > 0:   # best price beats the fair line: how much, and whether it's an alert
+                if key in BOARD_ONLY and not (len(r["srcs"]) >= 2 and r["fair"] >= MIN_FAIR and b and b[3] <= MAX_EV):
+                    pass      # two prediction markets that don't both price it: no 'better than fair' call
+                elif b and b[3] > 0:   # best price beats the fair line: how much, and whether it's an alert
                     good = f" 🎯 +{b[3]:.1%} play" if r.get("alerted") else f" ✅ +{b[3]:.1%}"
                 bp = f" · best {odds_str(b[1])} {S.BOOK_NAMES.get(b[0], b[0])}{good}" if b else ""
                 lines.append(f"• {r['name']} — **{pct(r['fair'])}**{mv} · fair **{odds_str(S.american(r['fair']))}**{bp}")
