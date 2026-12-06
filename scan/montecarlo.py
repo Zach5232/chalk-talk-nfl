@@ -394,6 +394,108 @@ def run(lg, cache, sims=10000, verbose=True):
     return out, games
 
 
+GAMMA = "https://gamma-api.polymarket.com"
+POLY = {"nba": [("NBA: 2027 Champion", "title"), ("NBA: 2027 Eastern Conference Champion", "conference"),
+                ("NBA: 2027 Western Conference Champion", "conference"), ("NBA: Team to Make Playoffs", "playoffs")],
+        "nhl": [("NHL: 2027 Champion", "title"), ("NHL: 2027 Eastern Conference Champion", "conference"),
+                ("NHL: 2027 Western Conference Champion", "conference")]}
+BOOK_VIEWS = {"pinnacle": "pinnacle", "circa": "circasports", "betfair": "betfair_ex_eu"}
+
+
+def team_names(lg):
+    """Full name / short name -> our abbreviation (ESPN team list)."""
+    d = get(f"{ESPN}/{LEAGUE[lg]}/teams") or {}
+    out = {}
+    for t in ((d.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams", []):
+        t = t["team"]; a = abbr(lg, t["abbreviation"])
+        for k in ("displayName", "shortDisplayName", "name", "location"):
+            if t.get(k):
+                out[t[k].lower()] = a
+    if lg == "nba":
+        out["los angeles clippers"] = "LAC"   # ESPN says "LA Clippers"
+    return out
+
+
+def to_abbr(name, names):
+    n = (name or "").lower().strip()
+    if n in names:
+        return names[n]
+    hits = {a for k, a in names.items() if len(k) > 3 and (k in n or n in k)}
+    return hits.pop() if len(hits) == 1 else None
+
+
+def poly_futures(lg, names):
+    """Polymarket (free, no credits): {(what, team): mid} for title / conference / make-playoffs markets."""
+    out = {}
+    for title, what in POLY[lg]:
+        q = requests.utils.quote(title.split(": ", 1)[1] if ": " in title else title)
+        res = get(f"{GAMMA}/public-search?q={lg}%20{q}&limit_per_type=10&events_status=active") or {}
+        ev = next((e for e in res.get("events", []) if e.get("title") == title and not e.get("closed")), None)
+        for m in (ev or {}).get("markets", []):
+            if m.get("closed"):
+                continue
+            t = to_abbr(m.get("groupItemTitle"), names)
+            try:
+                bid, ask = m.get("bestBid"), m.get("bestAsk")
+                mid = (float(bid) + float(ask)) / 2 if bid and ask else float(json.loads(m["outcomePrices"])[0])
+            except (TypeError, ValueError, KeyError, IndexError):
+                continue
+            if t:
+                out[(what, t)] = round(mid, 4)
+    return out
+
+
+def book_futures(lg, names, day):
+    """Sportsbook title odds the daily futures board pulled (archive/<day>/futures_<lg>_*.jsonl.gz -- no extra
+    credits): per team, the de-vigged fair from Pinnacle / Circa / Betfair alone, all books equally, and the board's
+    blend. Only the title market: the Odds API has no conference / division futures."""
+    import glob, gzip
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import futures
+    rec = None
+    for f in sorted(glob.glob(os.path.join("archive", day, f"futures_{lg}_*.jsonl.gz"))):
+        for line in gzip.open(f, "rt"):
+            rec = json.loads(line)["data"]
+    if not rec:
+        return {}, []
+    books = rec.get("books") or {}
+    per = {}   # team -> {view: p}
+    allb = {}
+    for bk, prices in books.items():
+        for bn, p in futures.book_probs(prices).items():
+            t = to_abbr(bn, names)
+            if not t:
+                continue
+            allb.setdefault(t, []).append(p)
+            for view, key in BOOK_VIEWS.items():
+                if bk == key:
+                    per.setdefault(t, {})[view] = round(p, 4)
+    for t, ps in allb.items():
+        per.setdefault(t, {})["books"] = round(sum(ps) / len(ps), 4)
+    for fair in (rec.get("fair") or {}).values():
+        for n, p in fair.items():
+            t = to_abbr(n, names)
+            if t:
+                per.setdefault(t, {})["board"] = p
+    return per, sorted(books)
+
+
+def sources(lg, rows, day):
+    """Every outside price next to the sim: Kalshi (rows), Polymarket, and the sportsbooks for the title."""
+    names = team_names(lg)
+    poly = poly_futures(lg, names)
+    bks, present = book_futures(lg, names, day)
+    table = {}
+    for series, t, mc, mid, ask, nask in rows:
+        what = next(w for sr, w in MARKETS[lg] if sr == series)
+        table.setdefault(f"{what}:{t}", dict(what=what, team=t, sim=round(mc, 4)))[f"kalshi_{series}"] = mid
+    for (what, t), p in poly.items():
+        table.setdefault(f"{what}:{t}", dict(what=what, team=t))["poly"] = p
+    for t, v in bks.items():
+        table.setdefault(f"title:{t}", dict(what="title", team=t)).update(v)
+    return table, dict(poly=len(poly), books=present)
+
+
 def track(cache, sims=10000):
     """Once a day: sim + Kalshi prices + injury flags per league -> archive/<date>/futmc_<lg>.json.gz (pushed to the
     PRIVATE archive by the workflow; Kalshi prices never go in this public repo's logs). Prints counts only."""
@@ -407,7 +509,12 @@ def track(cache, sims=10000):
             with contextlib.redirect_stdout(io.StringIO()):
                 inj = injuries(lg, games)
                 rows = compare(lg, out, inj)
-            rec = dict(ts=datetime.now(timezone.utc).isoformat(timespec="seconds"), league=lg, sims=sims,
+            try:
+                table, have = sources(lg, rows, day)
+            except Exception as e:  # noqa: BLE001
+                table, have = {}, dict(error=f"{type(e).__name__}: {e}")
+            rec = dict(ts=datetime.now(timezone.utc).isoformat(timespec="seconds"), league=lg, sims=sims, sources=table,
+                       have=have,
                        prior=PRIOR[lg], sim=out,
                        kalshi=[dict(series=r[0], team=r[1], sim=round(r[2], 4), mid=r[3], ask=r[4], no_ask=r[5]) for r in rows],
                        injuries=inj, tags=injury_tags(lg, inj))
@@ -415,7 +522,8 @@ def track(cache, sims=10000):
                 json.dump(rec, f)
             gaps = sorted(abs(r[2] - r[3]) for r in rows)
             print(f"futures sim {lg}: {len(rows)} Kalshi markets, median gap {gaps[len(gaps) // 2] if gaps else 0:.1%}, "
-                  f"{len(inj)} players out, {len(injury_tags(lg, inj))} teams injury-tagged")
+                  f"{len(inj)} players out, {len(injury_tags(lg, inj))} teams injury-tagged; Polymarket {have.get('poly', 0)} prices; "
+                  f"books: {', '.join(have.get('books') or []) or 'none this run'}")
         except Exception as e:  # noqa: BLE001
             print(f"futures sim {lg} failed: {type(e).__name__}: {e}")
 
@@ -430,7 +538,16 @@ if __name__ == "__main__":
     sims = int(sys.argv[3]) if len(sys.argv) > 3 else 10000
     out, games = run(lg, cache, sims)
     inj = injuries(lg, games)
-    compare(lg, out, inj)
+    rows = compare(lg, out, inj)
+    table, have = sources(lg, rows, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    cols = ["sim", "kalshi", "poly", "pinnacle", "circa", "betfair", "books"]
+    print(f"\n{lg.upper()} every source side by side (books: {', '.join(have['books']) or 'none archived today'}):")
+    print("  market      team  " + "  ".join(f"{c:>8s}" for c in cols))
+    for k, v in sorted(table.items(), key=lambda kv: (kv[1]["what"], -(kv[1].get("sim") or 0))):
+        v = dict(v, kalshi=next((x for kk, x in v.items() if kk.startswith("kalshi_")), None))
+        if (v.get("sim") or 0) < 0.02 and (v.get("kalshi") or 0) < 0.02:
+            continue
+        print(f"  {v['what']:10s}  {v['team']:5s} " + "  ".join(f"{v[c]:8.1%}" if v.get(c) is not None else f"{'-':>8s}" for c in cols))
     print(f"\n{lg.upper()} players out (ESPN), by share of team minutes; 'missed' = games already missed (lines price those):")
     for x in inj[:15]:
         print(f"  {x['team']:5s} {x['player'][:22]:22s} {x['status'][:15]:15s} {x['min']:5.1f} min ({x['share']:.0%})  "

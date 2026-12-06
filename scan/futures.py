@@ -338,12 +338,14 @@ def run(force=False):
             S.log(f"futures [{key}]: {type(e).__name__}: {str(e)[:80]}")
             continue
         groups = list(evs.items()) or ([("", dict(title=label, sels={}, close=None))] if books else [])
+        fairs = {}
         for et, ev in groups:
             sub = label + (f" · {round_label(et)}" if len(groups) > 1 else "")
             rows, anchored = price_market(key, sport, ev["sels"], books if len(groups) == 1 else {})
             if not rows:
                 continue
             rows.sort(key=lambda r: -r["fair"])
+            fairs[et] = {r["name"]: round(r["fair"], 5) for r in rows}
             snap_id = f"{key}_{re.sub(r'[^A-Za-z0-9]', '', et) or 'x'}"
             prev = S.fs_get(f"scan_futures/{snap_id}_{(now - timedelta(days=7)).astimezone(S.ET).strftime('%Y-%m-%d')}") or {}
             S.fs_set(f"scan_futures/{snap_id}_{today}", dict(day=today, market=key, label=sub, sport=sport,
@@ -355,6 +357,10 @@ def run(force=False):
             board.setdefault(sport, []).append((sub, rows))
             if anchored:
                 alerts += alert_market(key, sub, sport, et, ev, rows, seen, now)
+        # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
+        # sim vs Kalshi vs Pinnacle / Circa / Betfair / all books; paid odds never go in this public repo's logs)
+        S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
+                                       fair=fairs), now)
     dashboards(board, st)
     S.fs_set("scan_state/futures", dict(st, day=today, at=now.isoformat()))
     S.log(f"futures: {sum(len(v) for v in board.values())} markets, {alerts} alert(s)/update(s), {credits} credits")
