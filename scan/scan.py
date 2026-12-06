@@ -150,7 +150,11 @@ LONGSHOT_P = 0.20          # sides the market gives under 20% also need the stri
 TEST_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls", "laliga", "seriea", "bundes", "ligue1"}   # sharp markets: 1%-to-bar plays are logged + graded (not posted) as a test
 TEST_MIN = 0.01
 OVERCAP_MAX = 0.30         # 12-30% "edges" (above MAX_EV) are logged + graded, not posted, to test the cap
-POST_WITHIN_H = float(os.environ.get("SCAN_POST_WITHIN_H", "12"))   # plays further out are logged + graded, not posted
+POST_WITHIN_H = float(os.environ.get("SCAN_POST_WITHIN_H", "4"))   # plays further out are held: logged + graded, and
+# posted only if still there inside 4 hours (owner, Dec 6 -- Dec 2-6: finds 4h+ early lost 5.7% on 1,700 plays, beat
+# the close 34%; under 4h +0.7%, 43%. A bigger edge didn't help: early 5%+ edges still lost 4.1%)
+STALE_BOOK_MIN = 5.0   # a sportsbook price this many minutes old in the feed is not posted (owner, Dec 6: Caesars is
+# notorious for stale feeds -- Dec 2-6 Caesars plays on a 5+ min old price: 6 wins vs 13.3 expected, CLV -18.7%)
 MAX_EV = 0.12              # above this it's a stale quote or a mismatched game, not value
 MIN_BOOKS = 3              # books left in the consensus after removing the one being checked
 MIN_SIZE_USD = 25          # exchange liquidity at the quoted price
@@ -166,7 +170,7 @@ def bet_size(usd):
     """1/8 Kelly in dollars, to the dollar ($1 minimum) -- no other rounding or limits."""
     return max(1, round(usd))
 HOURS_AHEAD = 24
-CREDIT_CAP = int(os.environ.get("SCAN_CREDIT_CAP", "19000"))   # of the plan's 20k (owner, Nov 29: collect all the data we can before the reset; 1k kept for the other models)
+CREDIT_CAP = int(os.environ.get("SCAN_CREDIT_CAP", "20000"))   # the whole plan (owner, Dec 6: the CFB / NHL models are retired -- no credits kept back for them)
 PLAN_RESET_DAY = 1   # the Odds API plan renews on the 1st (owner confirmed Dec 2)
 CYCLE_S = 60               # moneylines every minute (free) ...
 FULL_EVERY = 3             # ... spreads and totals every 3rd cycle
@@ -3549,6 +3553,12 @@ def record(found, seen, now):
                 fs_set(f"scan_plays/{pid}", d_)
                 seen[pid] = d_
             continue
+        if (base.get("book_age_min") or 0) >= STALE_BOOK_MIN and p["book"] not in EXCHANGES and not sib:
+            if not prev:   # stale price in the feed: likely already gone at the book -- logged, posted if a fresh pull keeps it
+                d_ = dict(base, found=now.isoformat(), alerted=False, shadow=True, stale=True)
+                fs_set(f"scan_plays/{pid}", d_)
+                seen[pid] = d_
+            continue
         try:
             if game_underway(p["sport"], g):
                 continue      # ESPN says it has started: any price now is live -- never alert it
@@ -4696,6 +4706,12 @@ def watch(minutes, sports):
                           and not p.get("superseded")
                           and p.get("p_close") is None
                           and now < datetime.fromisoformat(p["start"]) < now + timedelta(minutes=CLOSE_WINDOW_MIN)]
+            held = [p for p in seen.values() if p.get("sport") == s and p.get("early") and not p.get("alerted")
+                    and p.get("book") not in EXCHANGES
+                    and now < datetime.fromisoformat(p["start"]) < now + timedelta(hours=POST_WITHIN_H)
+                    and pulled and pulled < datetime.fromisoformat(p["start"]) - timedelta(hours=POST_WITHIN_H)]
+            if held and age_min >= 3 and not reasons:
+                reasons.append(f"early find to confirm ({len(held)} held)")   # once, as they come inside 4 hours
             if open_plays and age_min >= 8:
                 reasons.append("closing line")
             late = [p for p in seen.values() if p.get("sport") == s and p.get("p_close") is not None and p.get("close_pull")
