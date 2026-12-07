@@ -201,6 +201,37 @@ STEAM_PULL_GAP_MIN = 10      # ... -> re-price the sportsbooks within minutes (p
 STEAM_TAG_MIN = 6           # plays found this soon after an exchange move are tagged (paper test)
 FINAL_CLOSE_MIN = 5        # a close taken more than this before the start is re-taken once within it
 CLOSE_WINDOW_MIN = 12       # closing-line pull this close to the start (and any later pre-game pull updates it)
+# ---- owner's testing days (Dec 7: "tomorrow add this in, it will be a testing day") ----
+TEST_DAYS = {d.strip() for d in os.environ.get("SCAN_TEST_DAYS", "").split(",") if d.strip()}   # ET dates
+PINFAST_SPORTS = {"nba", "nhl", "ncaab", "nfl", "ncaaf"}
+PINFAST_GAP_S = 110          # Pinnacle-only pull about every 2 minutes ...
+PINFAST_WITHIN_MIN = 60      # ... for games starting within the hour ...
+PINFAST_FROM_H = 17          # ... from 5 PM ET (the evening slate)
+PINFAST_MOVE = 0.015         # Pinnacle's no-vig price moving this much between two fast pulls = a Pinnacle move
+MOVE_ALT_GAP_MIN = 10        # test day: a game's alternates are re-priced after an exchange / Pinnacle move, at most every 10 min
+CLOSE_ALT_GAP_MIN = 15       # a game with an alternate-line play gets one alternates pull inside the closing window,
+                             # unless its alternates were pulled this recently (owner, Dec 7: settle the exchange-alt question)
+TEST_CAPS = {"pinfast": 900, "movealt": 300, "altclose": 200}   # credits per ET day per test (outside the normal daily share)
+
+
+def test_day(now):
+    return now.astimezone(ET).strftime("%Y-%m-%d") in TEST_DAYS
+
+
+def test_ok(st, now, bucket, cost):
+    d = now.astimezone(ET).strftime("%Y-%m-%d")
+    return (st["used"] + cost <= CREDIT_CAP
+            and (st.get("tests") or {}).get(d, {}).get(bucket, 0) + cost <= TEST_CAPS[bucket])
+
+
+def test_charge(st, now, bucket, cost):
+    d = now.astimezone(ET).strftime("%Y-%m-%d")
+    t = {k: v for k, v in (st.get("tests") or {}).items() if k >= (now - timedelta(days=10)).strftime("%Y-%m-%d")}
+    t.setdefault(d, {})[bucket] = t.get(d, {}).get(bucket, 0) + cost
+    st["tests"] = t
+    charge(st, now, cost)
+
+
 START_BUFFER_MIN = 3       # no plays this close to (or after) the start: prices turn live and the fair line is pregame
 
 
@@ -1242,7 +1273,7 @@ def can_spend(st, now, cost=3, urgent=False):
     nxt = (b.replace(day=28) + timedelta(days=4)).replace(day=1) + timedelta(days=PLAN_RESET_DAY - 1)
     days_left = max((nxt - now).days + 1, 1)   # today counts
     today = now.astimezone(ET).strftime("%Y-%m-%d")
-    spent_today = st["days"].get(today, 0)
+    spent_today = st["days"].get(today, 0) - sum(((st.get("tests") or {}).get(today) or {}).values())
     allowance = (CREDIT_CAP - st["used"] + spent_today) / days_left
     if WEEKEND_WEIGHT != 1:   # owner (Dec 6): bets mostly on weekends -- a weekend day gets WEEKEND_WEIGHT x a weekday
         d0 = now.astimezone(ET).date()
@@ -1612,8 +1643,17 @@ def pull_alts(sport, S, now, st):
         if not (now < st_ < now + timedelta(hours=ALT_WINDOW_H)):
             continue
         last = S["alt_at"].get(gid)
-        forced = gid in S.get("alt_force", set())
-        if forced:   # a price looked like value / Pinnacle moved: re-price now, but at most every ALT_FORCE_MIN per game
+        since = (now - datetime.fromisoformat(last)).total_seconds() / 60 if last else 1e9
+        closing = gid in S.get("alt_close", set()) and since >= CLOSE_ALT_GAP_MIN
+        mv_at = (S.get("alt_move") or {}).get(gid)   # a move in the last few minutes (older ones are dropped)
+        moved_ = bool(mv_at) and since >= MOVE_ALT_GAP_MIN and test_day(now) \
+            and (now - datetime.fromisoformat(mv_at)).total_seconds() <= STEAM_TAG_MIN * 60
+        bucket = "altclose" if closing else "movealt" if moved_ else None
+        if bucket and not test_ok(st, now, bucket, 4):
+            bucket = None   # that test's credits for today are used up: normal rules below
+        if bucket:
+            pass
+        elif gid in S.get("alt_force", set()):   # a price looked like value / Pinnacle moved: re-price now, but at most every ALT_FORCE_MIN per game
             if last and (now - datetime.fromisoformat(last)).total_seconds() < ALT_FORCE_MIN * 60:
                 continue
         elif not (now < st_ < now + timedelta(hours=SOCCER_ALT_WINDOW_H if soc else ALT_WINDOW_BY.get(sport, ALT_WINDOW_H))):
@@ -1621,8 +1661,9 @@ def pull_alts(sport, S, now, st):
         elif last and (now - datetime.fromisoformat(last)).total_seconds() < (SOCCER_ALT_REFRESH_MIN if soc else ALT_REFRESH_BY.get(sport, ALT_REFRESH_MIN)) * 60:
             continue
         S.get("alt_force", set()).discard(gid)
-        if not can_spend(st, now, 4):
-            break
+        (S.get("alt_move") or {}).pop(gid, None)
+        if not bucket and not can_spend(st, now, 4):
+            continue
         r = requests.get(f"{ODDS}/{g.get('okey') or okey}/events/{gid}/odds", timeout=30, params=dict(
             apiKey=key, bookmakers=",".join(SOCCER_ALT_BOOKS if soc else ALT_PULL_BOOKS), oddsFormat="american",
             markets="spreads,alternate_spreads,alternate_totals,draw_no_bet" if soc else
@@ -1633,7 +1674,13 @@ def pull_alts(sport, S, now, st):
             continue
         c = int(r.headers.get("x-requests-last") or 2)
         cost += c
-        charge(st, now, c)
+        if bucket:
+            test_charge(st, now, bucket, c)
+            if bucket == "altclose":
+                S.setdefault("alt_closed", set()).add(gid)
+                S.get("alt_close", set()).discard(gid)
+        else:
+            charge(st, now, c)
         archive(sport, "alt", r.json(), now)
         rows = alt_rows(r.json(), three_way=soc)
         if not any(x["book"] == SHARP for v in rows.values() for x in v) and soc:
@@ -1669,6 +1716,8 @@ def pull_alts(sport, S, now, st):
                     p = evaluate(sport, g, kind, side, row["line"], row["book"], row[side], now, allow_test=True)
                     if p and kind.startswith("tt_"):
                         p["test"] = p["tt"] = True   # team totals: paper test only, never posted
+                    if p and bucket == "movealt":
+                        p["after_move"] = True   # test day: found by re-pricing alternates right after a move
                     if p:
                         plays.append((gid, g, p, None))
     if n:
@@ -4404,7 +4453,7 @@ def save_fair(sport, games, pulled, mids):
                 pass
 
 
-def close_lines(sport, games, plays, now):
+def close_lines(sport, games, plays, now, alt_pulled=()):
     """Closing line for every logged play in a game about to start: consensus and Pinnacle at the play's line. Re-taken
     from every newer pre-game pull until the start, so the last pre-game price is the close (pulls never include started
     games, so no live odds get in)."""
@@ -4417,7 +4466,8 @@ def close_lines(sport, games, plays, now):
             continue
         if datetime.fromisoformat(g["start"]) <= now:
             continue
-        if p.get("p_close") is not None and p.get("close_pull") and g.get("at") and g["at"] <= p["close_pull"]:
+        alt_ = p["event_id"] in alt_pulled and p.get("kind") in ("spread", "total") and bool(p.get("off_main"))
+        if not alt_ and p.get("p_close") is not None and p.get("close_pull") and g.get("at") and g["at"] <= p["close_pull"]:
             continue          # already closed from this pull (or a newer one)
         views = (g.get("views") or {}).get(p["kind"])
         if not views:
@@ -4427,9 +4477,12 @@ def close_lines(sport, games, plays, now):
         if pc is None:
             continue
         doc = {k: v for k, v in p.items() if k != "_id"}
+        at_ = now.isoformat() if alt_ else g.get("at")   # an alternates pull just priced this number: that's the close
         doc.update(p_close=round(pc, 4), p_close_pin=round(pp, 4) if pp is not None else None, close_at=now.isoformat(),
-                   close_pull=g.get("at"),
-                   close_min_before=round((datetime.fromisoformat(g["start"]) - datetime.fromisoformat(g["at"])).total_seconds() / 60, 1))
+                   close_pull=at_,
+                   close_min_before=round((datetime.fromisoformat(g["start"]) - datetime.fromisoformat(at_)).total_seconds() / 60, 1))
+        if alt_:
+            doc["close_alt"] = True   # closed from an alternates pull inside the closing window
         try:   # every way of building the close, to test which one actually predicts results
             cv = fair_variants(sport, g, p["kind"], p["side"], p["line"], None, now)
             cv["exonly"] = _fair_w(sport, p["kind"], views, p["line"], p["side"], None,
@@ -4482,6 +4535,59 @@ NOVIG_LED_MIN_EV = 0.02
 MOVE_FOLLOW_MIN = 10   # did the other venues follow within this many minutes?
 MOVES_SAVE_MAX = 2000  # saved moves per day per run (database write budget)
 MOVE_GAP_MIN = 10      # one logged move per venue / market / line per this many minutes
+
+
+def pin_fast(sport, S, now, st):
+    """Testing day only: a Pinnacle-only pull (3 credits) about every 2 minutes for games starting within the hour, so
+    Pinnacle's moves are timed to ~2 minutes instead of our 10-15 minute full pulls. Every pull is archived (kind
+    'pinfast'); a no-vig move of PINFAST_MOVE+ on any line is archived (kind 'pinmove') and returns its game, which
+    triggers the same quick sportsbook re-price an exchange move does. Its prices are not used in the fair line."""
+    key = os.environ.get("ODDS_API_KEY")
+    if not key or not test_day(now) or sport not in PINFAST_SPORTS or now.astimezone(ET).hour < PINFAST_FROM_H:
+        return set()
+    soon = [g for g in S["games"].values()
+            if now + timedelta(minutes=START_BUFFER_MIN) < datetime.fromisoformat(g["start"]) <= now + timedelta(minutes=PINFAST_WITHIN_MIN)]
+    last = S.get("pinfast_at")
+    if not soon or (last and (now - datetime.fromisoformat(last)).total_seconds() < PINFAST_GAP_S):
+        return set()
+    mk = SPORTS[sport].get("markets", "h2h,spreads,totals")
+    if not test_ok(st, now, "pinfast", len(mk.split(","))):
+        return set()
+    S["pinfast_at"] = now.isoformat()
+    params = dict(apiKey=key, bookmakers=SHARP, markets=mk, oddsFormat="american",
+                  commenceTimeFrom=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  commenceTimeTo=(now + timedelta(minutes=PINFAST_WITHIN_MIN + 5)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    evs, cost = [], 0
+    for ok in odds_keys(sport, key):
+        r = requests.get(f"{ODDS}/{ok}/odds", params=params, timeout=30)
+        note_used(r)
+        if r.status_code != 200:
+            continue
+        cost += int(r.headers.get("x-requests-last") or 0)
+        evs += r.json()
+    if cost:
+        test_charge(st, now, "pinfast", cost)
+    archive(sport, "pinfast", evs, now)
+    prev = S.setdefault("pinfast_prev", {})
+    moved, out = set(), []
+    for ev in evs:
+        for kind, rows in quotes(ev).items():
+            for row in rows:
+                if row["book"] != SHARP:
+                    continue
+                pa = devig(prob(row["a"]), prob(row["b"]))
+                k = (ev["id"], kind, row["line"])
+                if k in prev and abs(pa - prev[k][0]) >= PINFAST_MOVE:
+                    moved.add(ev["id"])
+                    S.setdefault("moved_kinds", {}).setdefault(ev["id"], set()).add(kind)
+                    out.append(dict(gid=ev["id"], kind=kind, line=row["line"], frm=round(prev[k][0], 4), to=round(pa, 4),
+                                    t0=prev[k][1], t=now.isoformat(), start=ev["commence_time"]))
+                prev[k] = (pa, now.isoformat())
+    if out:
+        archive(sport, "pinmove", out, now)
+    log(f"[{sport}] Pinnacle fast pull (test): {len(evs)} games, {cost} credits, {len(out)} move(s)"
+        f" (test today {((st.get('tests') or {}).get(now.astimezone(ET).strftime('%Y-%m-%d')) or {}).get('pinfast', 0)}/{TEST_CAPS['pinfast']})")
+    return moved
 
 
 def venue_moves(sport, S, q, now):
@@ -4829,6 +4935,26 @@ def watch(minutes, sports):
                 st_at[gid] = now.isoformat()
             if steam:
                 reasons.append(f"exchange line move on {len(steam)} game(s)")
+            try:   # testing day: Pinnacle every ~2 min near game time; its moves trigger the same quick re-price
+                pmv = pin_fast(s, S, now, st)
+            except Exception as e:  # noqa: BLE001 -- the test never stops the scan
+                log(f"[{s}] Pinnacle fast pull: {type(e).__name__}: {str(e)[:80]}")
+                pmv = set()
+            for gid in pmv:
+                S.setdefault("pinmv_at", {})[gid] = now.isoformat()
+            if pmv - steam:
+                reasons.append(f"Pinnacle moved on {len(pmv - steam)} game(s) (fast test)")
+            steam = steam | pmv
+            if test_day(now) and s in ALT_SPORTS:   # testing day: re-price those games' alternates too (any book behind?)
+                S.setdefault("alt_move", {}).update({gid: now.isoformat() for gid in steam})
+            # alternate-line plays in a game about to start: one alternates pull in the closing window, so their close
+            # (and Pinnacle's) is a real alternate price, not a 30+ minute old ladder or the formula
+            if s in ALT_SPORTS:
+                for p_ in seen.values():
+                    if (p_.get("sport") == s and p_.get("kind") in ("spread", "total") and p_.get("off_main")
+                            and p_.get("event_id") in S["games"] and not p_.get("close_alt")
+                            and now < datetime.fromisoformat(p_["start"]) < now + timedelta(minutes=CLOSE_WINDOW_MIN)):
+                        S.setdefault("alt_close", set()).add(p_["event_id"])
             cur = injury_snapshot(s)
             news = injury_news(S["inj"], cur, upcoming)
             if cur is not None and not news:
@@ -4958,11 +5084,21 @@ def watch(minutes, sports):
                     found += pull_alts(s, S, now, st)
                 except Exception as e:  # noqa: BLE001 -- alternates never stop the scan
                     log(f"[{s}] alternate lines: {type(e).__name__}: {str(e)[:80]}")
+                if S.get("alt_closed"):
+                    try:
+                        n_ = close_lines(s, S["games"], list(seen.values()), now, alt_pulled=S["alt_closed"])
+                        log(f"[{s}] closing alternates: {len(S['alt_closed'])} game(s), {n_} close(s) taken")
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[{s}] closing alternates: {type(e).__name__}: {str(e)[:80]}")
+                    S["alt_closed"] = set()
             if found:   # tag plays near a Novig move: sportsbooks = chasing steam; exchanges = maybe betting into it
                 for gid_, g_, p_, sz_ in found:
                     t_ = (S.get("steam_at") or {}).get(gid_)
                     if t_ and (now - datetime.fromisoformat(t_)).total_seconds() <= STEAM_TAG_MIN * 60:
                         p_["steam"] = True
+                    pm_ = (S.get("pinmv_at") or {}).get(gid_)
+                    if pm_ and (now - datetime.fromisoformat(pm_)).total_seconds() <= STEAM_TAG_MIN * 60:
+                        p_["pin_move"] = True   # testing day: found within minutes of a Pinnacle move (fast pull)
                     n_ = (S.get("news_at") or {}).get(gid_)
                     if n_:   # minutes since injury / goalie news on this game
                         p_["news_min"] = round((now - datetime.fromisoformat(n_)).total_seconds() / 60, 1)
