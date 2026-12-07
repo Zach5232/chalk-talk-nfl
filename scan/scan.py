@@ -42,7 +42,7 @@ PAPER_DAYS = {d.strip() for d in os.environ.get("SCAN_PAPER_DAYS", "").split(","
 
 def is_paper():
     """Silent mode: the scanner runs, logs and grades every play, but nothing posts to Discord. Always (SCAN_PAPER) or
-    on the listed ET days (SCAN_PAPER_DAYS -- owner, Dec 7: Tue Dec 8 runs with no alerts)."""
+    on the listed ET days (SCAN_PAPER_DAYS -- owner, Sun Dec 6: Mon Dec 7 runs with no alerts)."""
     return PAPER or (bool(PAPER_DAYS) and datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d") in PAPER_DAYS)
 PROJECT = "stock-model-42fb2"
 ODDS = "https://api.the-odds-api.com/v4/sports"
