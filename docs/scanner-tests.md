@@ -73,6 +73,11 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 | F3 | NHL closing accuracy, 3 seasons | Pinnacle close best by a hair; all blends tie |
 | F4 | CBB alternate formulas, 4 seasons | Formulas tie; books' ladders may be too steep (lead → B9) |
 
+| F5 | Full review Dec 2–7: today's rules on every logged play | Sportsbooks +2.4% CLV, beat 73% (n=146); exchange alternates −2.3% vs exchange close (21%) but +1.3% vs a later Pinnacle close (61%, n=54); edge size not monotone, so no higher bar; 956 graded: won 440, fair said 434, price 413 |
+| F6 | Pinnacle-move lag at our pull cadence | Adds nothing: bets on books lagging a Pinnacle move gave back about −1.7% (our 10–15 min pulls see moves late, so it's unclear whether Pinnacle overreacts or we're slow) → Dec 7 fast-Pinnacle test |
+| F7 | Exchange moves of 2%+ within 10 min | Pinnacle followed 173 times vs 17 the other way. Sportsbook bets while the book hadn't followed: +2.7% CLV, beat 73% (n=307) vs +2.0% baseline; moves of 4%+: +4.2% (n=36). By exchange, the close kept at least half the move about 65–70% of the time and reversed 13–19% (Kalshi, Novig, Polymarket, ProphetX alike) |
+| F8 | Alternate lines after an exchange's main line moves | Same exchange: 59% of alternates move in the same snapshot, 19% don't move in 10 min. Other exchanges: 53% move with it, 8% catch up within 10 min, 23% don't move. The laggers average under +1% at the midpoint (before fees and spread), so no stale exchange value. Sportsbook alternates: Dec 7 test |
+
 ## G. Data and plumbing
 | # | Item | Status |
 |---|---|---|
@@ -82,7 +87,13 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 | G4 | Grading audit | ✅ clean |
 | G5 | Reports read from the archive instead of the database | ✅ Dec 3 (falls back to the database for windows before Dec 2) |
 
+| G6 | Testing day Dec 7: Pinnacle-only pull ~every 2 min for games within the hour (from 5 PM ET, 900 credits max); moves trigger the quick sportsbook re-price and alternates re-price (300 max). Archived as `pinfast` / `pinmove` | ✅ Dec 7 |
+| G7 | Closing alternates pull for games with an alternate-line play: one pull in the last 12 min (200 credits/day max), so alternate plays get a real Pinnacle close | ✅ daily from Dec 7 |
+| G8 | ⚠️ Sun Dec 6: the 1,500-credit day budget ran out at 6:42 PM ET, so no paid pulls (and no Pinnacle closes) for Sunday's night games | Found Dec 7 |
+
 ## H. Waiting on the owner
+- Items 3 (higher bar: data says no) and 4 (exchange limit orders, untested); exchange-move alert rule; exchange
+  alternates at test size; decision rule: cut segments with CLV ≤ 0 over 50+ bets
 - Historical download for CBB + NBA main lines (~5,000 credits) — not approved yet
 - Props: small sample test later (expensive per market)
 - Showing order-book size on alerts when betting resumes
