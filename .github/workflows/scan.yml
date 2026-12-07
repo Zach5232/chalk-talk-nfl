@@ -76,7 +76,7 @@ jobs:
           PROPHETX_SECRET_KEY: ${{ secrets.PROPHETX_SECRET_KEY }}
           SCAN_POST: ${{ github.event_name == 'workflow_dispatch' && inputs.post || 'true' }}
           SCAN_SPORTS: ${{ inputs.sports }}
-          SCAN_TEST_DAYS: '2026-12-08'    # owner (Mon Dec 7): Tue Dec 8 testing day -- Pinnacle-only pull ~every 2 min near game time + alternates re-priced after moves (own credit caps)
+          SCAN_TEST_DAYS: '2026-12-07'    # owner (Sun Dec 6, 10:40 PM ET): Mon Dec 7 testing day (also silent) -- Pinnacle-only pull ~every 2 min near game time + alternates re-priced after moves (own credit caps)
           SCAN_PAPER_DAYS: '2026-12-07'   # owner (Sun Dec 6, 10 PM ET): Mon Dec 7 -- scanner runs and logs, no alerts / posts
           SCAN_PAPER: 'false'  # owner (Dec 5): live launch -- alerts post again (set to 'true' to go back to silent paper mode)
           SCAN_GRADE_FULL: ${{ github.event.schedule == '5 12 * * *' && '1' || '' }}   # 4-day grading sweep once a morning
