@@ -37,6 +37,13 @@ DRY = os.environ.get("SCAN_DRY", "").lower() in ("1", "true", "yes")
 POST = os.environ.get("SCAN_POST", "1").lower() in ("1", "true", "yes")
 # paper mode (owner, Nov 28): Discord completely silent -- every play still found, logged and graded on results
 PAPER = os.environ.get("SCAN_PAPER", "").lower() in ("1", "true", "yes")
+PAPER_DAYS = {d.strip() for d in os.environ.get("SCAN_PAPER_DAYS", "").split(",") if d.strip()}   # ET dates run silent
+
+
+def is_paper():
+    """Silent mode: the scanner runs, logs and grades every play, but nothing posts to Discord. Always (SCAN_PAPER) or
+    on the listed ET days (SCAN_PAPER_DAYS -- owner, Dec 7: Tue Dec 8 runs with no alerts)."""
+    return PAPER or (bool(PAPER_DAYS) and datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d") in PAPER_DAYS)
 PROJECT = "stock-model-42fb2"
 ODDS = "https://api.the-odds-api.com/v4/sports"
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
@@ -2708,7 +2715,7 @@ BOT_CAN_POST = [True]
 
 
 def discord_send(text, edit_id=None, buttons=True, ch=None, link=None):
-    if PAPER:   # silent: behave as if posted, so plays are logged and tracked exactly as alerts would be
+    if is_paper():   # silent: behave as if posted, so plays are logged and tracked exactly as alerts would be
         return edit_id or f"paper-{abs(hash(text)) % 10**10}"
     return _discord_send(text, edit_id, buttons, ch, link)
 
@@ -2803,7 +2810,7 @@ _TROPHY = [None]
 
 
 def report_send(text):
-    if PAPER:
+    if is_paper():
         return None
     """Reports (morning report, nightly wrap-up, bets by book) go to the 'trophy room' thread under #value-plays, so
     they don't get lost between alerts; the channel itself if the thread can't be found."""
@@ -2833,7 +2840,7 @@ def bot_on():
 
 
 def bot(method, path, **kw):
-    if PAPER and method != "GET":   # silent: no posts, edits, reactions or deletes
+    if is_paper() and method != "GET":   # silent: no posts, edits, reactions or deletes
         return {"id": f"paper-{abs(hash(path + str(kw.get('json'))[:200])) % 10**10}"}
     return _bot(method, path, **kw)
 
@@ -3582,7 +3589,7 @@ def record(found, seen, now):
                       and f"{x['sport']}_{x['event_id']}_{x['kind']}_{x['side']}" == fam),
                      key=lambda x: x.get("alerted_at") or "")
         extra = {"size_usd": round(size)} if size else {}
-        base = dict(**p, event_id=gid, home=g["home"], away=g["away"], start=g["start"], fair_at=g["at"], paper=PAPER,
+        base = dict(**p, event_id=gid, home=g["home"], away=g["away"], start=g["start"], fair_at=g["at"], paper=is_paper(),
                     **({"okey": g["okey"]} if g.get("okey") else {}), **extra)
         try:
             base["fv"] = fair_variants(p["sport"], g, p["kind"], p["side"], p["line"], p["book"], now)
@@ -3754,10 +3761,9 @@ def record(found, seen, now):
                        alerted_at=now.isoformat(), msg_id=mid, first_id=pid, msg_text=text, msg_base=text,
                        via="bot" if mid in BOT_MSGS else "webhook", **({"rel": sorted(set(rel_tags))} if rel_tags else {}),
                        **({"link": list(lk)} if lk else {}))
-            if PAPER and mid:   # paper (owner): every alert counts as bet at its alert price and stake, so the
-                # protect-your-bet / middle / lock / other-side follow-ups fire and get logged exactly as if real
-                doc.update(taken=True, stake_taken=p.get("stake_usd"), taken_odds=p["odds"], taken_book=p["book"],
-                           tapped_at=now.isoformat(), paper_taken=True)
+            if is_paper() and mid:   # paper: logged as an alert that would have posted. Not marked as your bet --
+                # Dec 7 Juice Reel check: auto-'taken' paper plays were counted in your record (32 on Dec 5)
+                doc.update(paper_taken=True)
             fs_set(f"scan_plays/{pid}", doc)
             seen[pid] = doc
             if mid:

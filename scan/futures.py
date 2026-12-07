@@ -487,13 +487,14 @@ def run(force=False):
                 r["move"] = (r["fair"] - wk[r["name"]]) if r["name"] in wk else None
                 r["best"] = best_offer(r, sport if sport != "golf" else "nfl")
             board.setdefault(sport, []).append((sub, rows))
-            if anchored:
+            if anchored and not S.is_paper():   # silent day: snapshots + archive only
                 alerts += alert_market(key, sub, sport, et, ev, rows, seen, now)
         # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
         # sim vs Kalshi vs Pinnacle / Circa / Betfair / all books; paid odds never go in this public repo's logs)
         S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
                                        poly=polys, fair=fairs), now)
-    dashboards(board, st)
+    if not S.is_paper():
+        dashboards(board, st)
     S.fs_set("scan_state/futures", dict(st, day=today, at=now.isoformat()))
     S.log(f"futures: {sum(len(v) for v in board.values())} markets, {alerts} alert(s)/update(s), {credits} credits")
 
