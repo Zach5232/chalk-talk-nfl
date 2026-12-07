@@ -64,6 +64,5 @@ difference under 0.1%). On alternates they don't, so alternates are reported aga
 ## Timeline
 - Mon Dec 7: first scoreboard read (above). Also the testing day: Pinnacle-only pull every ~2 min near game time,
   alternates re-priced after moves.
-- Mon Dec 7 (planned): first scoreboard read (inputs, weights, devig), real ladder widths, when lines move, fair-line convergence.
 - Mid-December: pick v1, switch the paper scanner to it.
 - Late December: check v1 on fresh results; if its picks hold up, it's the foundation to bet on.
