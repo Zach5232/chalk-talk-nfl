@@ -55,6 +55,9 @@ STATIONS = {
     "CLISAT": ("KSAT", 29.5443, -98.4839, "America/Chicago"),
     "CLISAN": ("KSAN", 32.7336, -117.1831, "America/Los_Angeles"),
     "CLIMSY": ("KMSY", 29.9934, -90.2581, "America/Chicago"),
+    "CLIEWR": ("KEWR", 40.6895, -74.1745, "America/New_York"),
+    "CLISDF": ("KSDF", 38.1740, -85.7365, "America/New_York"),
+    "CLITTN": ("KTTN", 40.2767, -74.8135, "America/New_York"),
 }
 
 
