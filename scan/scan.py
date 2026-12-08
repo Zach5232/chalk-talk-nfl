@@ -4603,6 +4603,36 @@ def pin_fast(sport, S, now, st):
     return moved
 
 
+KEEP_FLAGS = ("steam", "pin_move", "after_move", "news_min", "tt", "test")
+
+
+def refresh_found(sport, S, found, now):
+    """Owner (Dec 8): an alert posted, then said 'value down' a second later -- it was priced before this cycle's
+    alternates pull and checked after it. Every find is re-priced on the game's current prices just before posting;
+    one that no longer clears is dropped (it's found again next minute if it comes back)."""
+    out = []
+    for gid, g_, p_, sz in found:
+        if p_.get("vled") or p_.get("avar") or str(p_.get("kind", "")).startswith("tt_"):
+            out.append((gid, g_, p_, sz))
+            continue
+        g2 = S["games"].get(gid) or g_
+        try:
+            p2 = evaluate(sport, g2, p_["kind"], p_["side"], p_["line"], p_["book"], p_["odds"], now,
+                          p_.get("price_prob") if p_["book"] in EXCHANGES else None, allow_test=True)
+        except Exception:  # noqa: BLE001 -- never lose a find to the re-check itself
+            out.append((gid, g_, p_, sz))
+            continue
+        if p2 is None:
+            continue
+        if p_.get("test"):
+            p2["test"] = True
+        for k in KEEP_FLAGS:
+            if k in p_ and k not in p2:
+                p2[k] = p_[k]
+        out.append((gid, g2, p2, sz))
+    return out
+
+
 def venue_moves(sport, S, q, now):
     """Every exchange's two-sided mid per market / line, minute to minute. A move of STEAM_MOVE+ is logged with what
     every other venue and the fair line showed at that moment; 10 minutes later, which venues followed; at the close,
@@ -5115,6 +5145,8 @@ def watch(minutes, sports):
                     n_ = (S.get("news_at") or {}).get(gid_)
                     if n_:   # minutes since injury / goalie news on this game
                         p_["news_min"] = round((now - datetime.fromisoformat(n_)).total_seconds() / 60, 1)
+            if found:   # re-price against the newest fair line (an alternates pull this cycle can move it after the find)
+                found = refresh_found(s, S, found, now)
             if found:
                 apply_taps(seen)   # your latest taps (Bet it / Line moved / Pass) count before anything new is posted
                 n_alerts += record(found, seen, now)
