@@ -211,7 +211,7 @@ PINFAST_MOVE = 0.015         # Pinnacle's no-vig price moving this much between 
 MOVE_ALT_GAP_MIN = 10        # test day: a game's alternates are re-priced after an exchange / Pinnacle move, at most every 10 min
 CLOSE_ALT_GAP_MIN = 15       # a game with an alternate-line play gets one alternates pull inside the closing window,
                              # unless its alternates were pulled this recently (owner, Dec 7: settle the exchange-alt question)
-TEST_CAPS = {"pinfast": 900, "movealt": 300, "altclose": 200}   # credits per ET day per test (outside the normal daily share)
+TEST_CAPS = {"pinfast": 500, "movealt": 150, "altclose": 200}   # credits per ET day per test (outside the normal daily share)
 
 
 def test_day(now):
@@ -1265,7 +1265,11 @@ def credits_state(now):
     return st
 
 
-def can_spend(st, now, cost=3, urgent=False):
+CLOSE_RESERVE = 150   # owner (Dec 7): credits a day past the normal share, only for closing lines, quick re-checks after a
+                      # move and exchange-price confirmations (Sun + Mon the share ran out ~6 PM and the evening went dark)
+
+
+def can_spend(st, now, cost=3, urgent=False, reserve=False):
     """Monthly hard cap, and today's share of what's left (so one busy day can't eat the month)."""
     if st["used"] + cost > CREDIT_CAP:
         return False
@@ -1289,7 +1293,7 @@ def can_spend(st, now, cost=3, urgent=False):
     # may use the whole day's allowance; baseline / morning / alt pulls still wait for the schedule share
     share = 1.0 if urgent else max(GAME_SHARE[0], 0.2) if GAME_SHARE[0] is not None else (
         0.35 if now.astimezone(ET).hour < 15 else 0.6 if now.astimezone(ET).hour < 19 else 1.0)
-    return spent_today + cost <= max(allowance * share, 12)
+    return spent_today + cost <= max(allowance * share, 12) + (reserve or 0)
 
 
 DAY_BUDGET = {"2026-12-05": 1500, "2026-12-06": 1500}   # owner: "use the credits" Sat Dec 5; Sun Dec 6 same ("get the value")
@@ -1802,7 +1806,10 @@ def pull(sport, now, st, reason, markets=None):
         log(f"[{sport}] no ODDS_API_KEY -- skipping pull")
         return None, []
     urgent = any(w in (reason or "") for w in ("hot window", "closing line", "to confirm"))
-    if not can_spend(st, now, len(markets.split(",")) if markets else 3, urgent=urgent):
+    # the reserve: closing lines may use all of it; quick re-checks and confirmations stop 50 short, so closes always fit
+    reserve = CLOSE_RESERVE if "closing line" in (reason or "") else \
+        CLOSE_RESERVE - 50 if any(w in (reason or "") for w in ("quick:", "to confirm")) else 0
+    if not can_spend(st, now, len(markets.split(",")) if markets else 3, urgent=urgent, reserve=reserve):
         log(f"[{sport}] credit budget reached (month {st['used']}/{CREDIT_CAP}) -- no pull ({reason})")
         return None, []
     params = dict(apiKey=key, bookmakers=",".join(books_for(sport)), markets=markets or SPORTS[sport].get("markets", "h2h,spreads,totals"),
