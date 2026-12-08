@@ -1,0 +1,61 @@
+# Kalshi daily-high temperature test (owner, Dec 8 2026): log-only. Snapshots every 15 min of Kalshi's prices vs a
+# forecast fair line (free: Kalshi, NWS, Open-Meteo). No Discord, no database, no odds credits. Snapshots go to the
+# owner's PRIVATE NHL-Model repo (weather-archive branch). Each run loops ~5h40m, saves, and starts the next one.
+name: Weather markets test
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'   # backup start (GitHub's schedule is unreliable; a finished run starts the next)
+  workflow_dispatch:
+
+concurrency:
+  group: weather
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests
+      - name: Snapshot loop
+        run: python scan/weather.py 340
+      - name: Save snapshots to the private repo
+        if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('warchive/**') != '' }}
+        run: |
+          URL="https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git"
+          if git ls-remote --exit-code --heads "$URL" weather-archive >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch weather-archive --single-branch "$URL" /tmp/wa
+          else
+            mkdir /tmp/wa && cd /tmp/wa && git init -q -b weather-archive && git remote add origin "$URL"
+            printf '# Weather markets test\nKalshi daily-high prices vs forecast fair line, every 15 min. Private.\n' > README.md
+            cd - >/dev/null
+          fi
+          cp -r warchive/. /tmp/wa/
+          cd /tmp/wa
+          git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
+          git add -A
+          git commit -qm "weather snapshots: run ${{ github.run_id }}" || exit 0
+          for i in 1 2 3 4; do (git pull -q --rebase origin weather-archive 2>/dev/null || true) && git push -q origin HEAD:weather-archive && break || sleep $((i * 10)); done
+          echo "snapshots pushed"
+      - name: Start the next run
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run weather.yml --repo "${{ github.repository }}" --ref master
+      - name: After a failure, wait 30 min, then start again (no tight restart loop)
+        if: ${{ failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 1800
+          gh workflow run weather.yml --repo "${{ github.repository }}" --ref master
