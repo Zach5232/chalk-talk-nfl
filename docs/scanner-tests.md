@@ -78,6 +78,8 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 | F7 | Exchange moves of 2%+ within 10 min | Pinnacle followed 173 times vs 17 the other way. Sportsbook bets while the book hadn't followed: +2.7% CLV, beat 73% (n=307) vs +2.0% baseline; moves of 4%+: +4.2% (n=36). By exchange, the close kept at least half the move about 65–70% of the time and reversed 13–19% (Kalshi, Novig, Polymarket, ProphetX alike) |
 | F8 | Alternate lines after an exchange's main line moves | Same exchange: 59% of alternates move in the same snapshot, 19% don't move in 10 min. Other exchanges: 53% move with it, 8% catch up within 10 min, 23% don't move. The laggers average under +1% at the midpoint (before fees and spread), so no stale exchange value. Sportsbook alternates: Dec 7 test |
 
+| F9 | Alternates vs Pinnacle's real alternate close (closing alternates pull, Dec 7) | Exchange alternates −2.8% CLV, beat 30% (n=103; Novig over the bar −5.5%, 15%); sportsbook alternates +2.6%, beat 74% (n=31). Owner (Dec 8): exchange alternates log-only |
+
 ## G. Data and plumbing
 | # | Item | Status |
 |---|---|---|

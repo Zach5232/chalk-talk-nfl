@@ -525,6 +525,8 @@ CHOOSY = {"prophetx": {"bar": 0.04, "min_size": 100}}   # owner (Dec 5): be choo
 FAR_EX = {"books": {"kalshi", "polymarket"}, "pts": 3.0, "min_p": 0.35}   # owner (Dec 5): no far / long-shot alternates
 # on prediction markets -- 3+ pts off Pinnacle's main line or priced under 35c. Logged as tests, never alerted.
 # (Widened to every book for one run by mistake; the sportsbook alerts it pulled are re-posted at startup.)
+EX_ALT_LOG_ONLY = True   # owner (Dec 8): exchange alternates (any line off Pinnacle's main) are logged + graded, never posted --
+                         # vs Pinnacle's real alternate close (Dec 7) they lost -2.8% (beat 30%, n=103); sportsbook alternates +2.6% (74%)
 MAIN_ONLY_SPORTS = {"epl"}   # owner (Dec 5): no EPL alternate-line alerts (main lines + draw no bet still alert)
 
 
@@ -596,6 +598,10 @@ def evaluate(sport, g, kind, side, line, book, odds, now, price_prob=None, allow
             views_ = (g.get("views") or {}).get(kind) or []
             pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
             px_alt = px_alt or kind.startswith("tt_") or (kind != "h2h" and pin_ and line is not None and abs(line - pin_[0]) > 1e-9)
+        if book in EXCHANGES and EX_ALT_LOG_ONLY and kind != "h2h":   # owner (Dec 8): exchange alternates log-only
+            views_ = (g.get("views") or {}).get(kind) or []
+            pin_ = [l0 for bk, w, l0, q in views_ if bk == SHARP and l0 is not None]
+            px_alt = px_alt or kind.startswith("tt_") or not pin_ or line is None or abs(line - pin_[0]) > 1e-9
         if min(pv, price_prob if price_prob is not None else prob(odds)) < POST_FLOOR_P:
             px_alt = True   # owner (Dec 5): never post under a 15% chance -- still logged and graded (paper test)
         if hrs * 60 >= START_BUFFER_MIN and bar <= ev <= MAX_EV and not px_alt:
