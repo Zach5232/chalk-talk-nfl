@@ -147,8 +147,8 @@ def books_for(sport):
     return ["hardrockbet" if b == "novig" else b for b in BOOKS]
 WEIGHTS = {"betfair_ex_eu": 3.0, "pinnacle": 3.0, "circasports": 1.0, "novig": 2.0, "prophetx": 2.0, "kalshi": 2.0, "polymarket": 2.0}
 # pregame taker fees, checked on real slips (see nhl-model model_config.json exchange_fees)
-FEES = {"kalshi": ("parabolic", 0.07), "polymarket": ("parabolic", 0.07), "prophetx": ("winnings", 0.02)}
-FEES_BY_SPORT = {("nhl", "prophetx"): ("parabolic", 0.035)}
+FEES = {"kalshi": ("parabolic", 0.07), "polymarket": ("parabolic", 0.07)}
+FEES_BY_SPORT = {}
 BAR = 0.03                 # EV after fees vs consensus and vs Pinnacle
 BAR_STRICT = 0.04          # Kalshi / Polymarket, and plays found more than EARLY_H before start
 STRICT_BOOKS = {"kalshi", "polymarket"}
@@ -252,6 +252,10 @@ def american(p):
 
 # Novig's pre-game taker fee from Dec 1 2026: 0.03 x P x (1 - P) per contract (makers pay nothing)
 NOVIG_FEE_FROM = datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc)   # midnight ET
+# ProphetX from Dec 9 2026 (its fee schedule, owner's email): taker 0.025 x P x (1 - P) per contract, maker 0.01;
+# orders placed before keep the old terms (2% of net winnings; NHL had its own 0.035 x P x (1 - P))
+PX_FEE_FROM = datetime(2026, 12, 9, 5, 0, tzinfo=timezone.utc)   # midnight ET
+PX_TAKER, PX_MAKER = 0.025, 0.01
 FEE_CLOCK = [None]   # when grading, the time the bet was placed (so a Nov 30 bet graded Dec 1 has no fee)
 
 
@@ -259,6 +263,11 @@ def fee_for(sport, book):
     if book == "novig":
         t = FEE_CLOCK[0] or datetime.now(timezone.utc)
         return ("parabolic", 0.03) if t >= NOVIG_FEE_FROM else None
+    if book == "prophetx":
+        t = FEE_CLOCK[0] or datetime.now(timezone.utc)
+        if t >= PX_FEE_FROM:
+            return ("parabolic", PX_TAKER)
+        return ("parabolic", 0.035) if sport == "nhl" else ("winnings", 0.02)
     return FEES_BY_SPORT.get((sport, book)) or FEES.get(book)
 
 
@@ -5809,6 +5818,10 @@ def selftest():
     check("Novig has no pregame fee before Dec 1", abs(payout(100, "novig", "nba") - 1.0) < 1e-9)
     FEE_CLOCK[0] = NOVIG_FEE_FROM
     check("Novig taker fee from Dec 1 (0.03 P(1-P))", abs(payout(100, "novig", "nba") - (1 / (0.5 + 0.03 * 0.25) - 1)) < 1e-9)
+    FEE_CLOCK[0] = PX_FEE_FROM
+    check("ProphetX taker fee from Dec 9 (0.025 P(1-P))", abs(payout(100, "prophetx", "nba") - (1 / (0.5 + 0.025 * 0.25) - 1)) < 1e-9)
+    FEE_CLOCK[0] = PX_FEE_FROM - timedelta(minutes=1)
+    check("ProphetX 2% of winnings before Dec 9", abs(payout(100, "prophetx", "nba") - 0.98) < 1e-9)
     FEE_CLOCK[0] = _fc
     check("american(0.5) = -100/+100", abs(american(0.5)) == 100)
     check("price_str exchange cents", price_str(115, "novig", 0.465).startswith("46.5"))
