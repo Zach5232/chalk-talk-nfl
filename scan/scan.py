@@ -6983,19 +6983,26 @@ def main():
         if not evs:
             print("no upcoming EPL games"); return
         e = evs[0]
-        for mkt in ("spreads", "draw_no_bet", "btts", "alternate_spreads", "alternate_totals", "team_totals",
-                    "alternate_totals_corners", "totals_corners"):
+        spent = 0   # owner (Dec 10): corners / cards / props check, ~5-10 credits -- stops at 20
+        for mkt in ("btts", "alternate_totals_corners,alternate_spreads_corners", "alternate_totals_cards,alternate_spreads_cards",
+                    "player_goal_scorer_anytime,player_shots_on_target,player_shots",
+                    "player_assists,player_to_receive_card"):
+            if spent >= 20:
+                print("credit stop at 20"); break
             r = requests.get(f"{ODDS}/soccer_epl/events/{e['id']}/odds", timeout=30, params=dict(
                 apiKey=key, bookmakers=",".join(books_for("epl") + ["kalshi", "polymarket", "prophetx"]),
                 markets=mkt, oddsFormat="american"))
             if not r.ok:
                 print(f"{mkt:26s} not available ({r.status_code})"); continue
-            bks = {}
+            spent += int(r.headers.get("x-requests-last") or 0)
+            per = {}
             for b in (r.json() or {}).get("bookmakers", []):
                 for m in b.get("markets", []):
-                    pts = sorted({o.get("point") for o in m.get("outcomes", []) if o.get("point") is not None})
-                    bks[b["key"]] = f"{len(m.get('outcomes', []))} prices" + (f", lines {pts[:6]}" if pts else "")
-            print(f"{mkt:26s} credits {r.headers.get('x-requests-last')}: " + ("; ".join(f"{k} ({v})" for k, v in bks.items()) or "no books"))
+                    per.setdefault(m["key"], []).append(f"{b['key']} ({len(m.get('outcomes', []))} prices)")
+            print(f"{mkt} -- credits {r.headers.get('x-requests-last')}")
+            for k_ in mkt.split(","):
+                v_ = per.get(k_, [])
+                print(f"   {k_:30s} pinnacle={'YES' if any(x.startswith('pinnacle') for x in v_) else 'no '}  books {len(v_)}: {'; '.join(v_) or '-'}")
         return
     if a.mode == "sharpprobe":   # which candidate sharp books / exchanges price our sports (counts only, ~15 credits)
         key = os.environ.get("ODDS_API_KEY")
