@@ -87,6 +87,11 @@ SPORTS = {
     "mls":     dict(alerts=False, odds="soccer_usa_mls", novig="MLS", poly=["mls"], label="MLS", three_way=True,
                     espn="soccer/usa.1", kalshi=dict(h2h="KXMLSGAME", total="KXMLSTOTAL", spread="KXMLSSPREAD"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
+    # owner (Dec 10): Europa + Conference League (Thursdays), log-only from the start, in the BTTS / corners test too
+    "uel":     dict(alerts=False, odds="soccer_uefa_europa_league", novig=None, poly=[], label="UEL", three_way=True,
+                    espn="soccer/uefa.europa", kalshi={}, sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
+    "uecl":    dict(alerts=False, odds="soccer_uefa_europa_conference_league", novig=None, poly=[], label="UECL", three_way=True,
+                    espn="soccer/uefa.europa.conf", kalshi={}, sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
     # tennis: the Odds API lists each tournament separately ('tennis_atp_paris_masters'); every active one is pulled
     "atp":     dict(odds=None, odds_prefix="tennis_atp", novig="ATP", poly=["atp"], label="ATP",
                     kalshi=dict(h2h="KXATPMATCH"), sd={}, max_move=0.0, markets="h2h"),
@@ -155,7 +160,7 @@ BAR_STRICT = 0.04          # Kalshi / Polymarket, and plays found more than EARL
 STRICT_BOOKS = {"kalshi", "polymarket"}
 EARLY_H = 6
 LONGSHOT_P = 0.20          # sides the market gives under 20% also need the stricter bar
-TEST_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls", "laliga", "seriea", "bundes", "ligue1"}   # sharp markets: 1%-to-bar plays are logged + graded (not posted) as a test
+TEST_SPORTS = {"nfl", "ncaaf", "nhl", "nba", "ncaab", "epl", "ucl", "mls", "laliga", "seriea", "bundes", "ligue1", "uel", "uecl"}   # sharp markets: 1%-to-bar plays are logged + graded (not posted) as a test
 TEST_MIN = 0.01
 OVERCAP_MAX = 0.30         # 12-30% "edges" (above MAX_EV) are logged + graded, not posted, to test the cap
 POST_WITHIN_H = float(os.environ.get("SCAN_POST_WITHIN_H", "4"))   # plays further out are held: logged + graded, and
@@ -247,7 +252,7 @@ def move_window_h(now):
 
 # owner (Dec 10): soccer both-teams-to-score + corner totals, log-only test. Pinnacle prices both and 5 of our books do
 # too (soccerprobe Dec 10). Per-match pulls (~2 credits each): one just after lineups (~60 min out), one for the close.
-SOCCER_X_SPORTS = {"epl", "ucl"}
+SOCCER_X_SPORTS = {"epl", "ucl", "uel", "uecl"}
 SOCCER_X_MARKETS = "btts,alternate_totals_corners"
 SOCCER_X_AT = ((45, 65, "lineups"), (3, 12, "close"))   # minutes before kickoff
 
@@ -2388,7 +2393,8 @@ def px_get(path, params=None):
 
 
 PX_LEAGUE = {"nba": "NBA", "ncaab": "College Basketball", "nhl": "NHL", "nfl": "NFL", "ncaaf": "College Football",
-             "epl": "Premier League", "ucl": "UEFA Champions League", "mls": "Major League Soccer", "ligue1": "Ligue 1"}
+             "epl": "Premier League", "ucl": "UEFA Champions League", "mls": "Major League Soccer", "ligue1": "Ligue 1",
+             "uel": "UEFA Europa League", "uecl": "UEFA Conference League"}
 PX_EVENTS = {}
 
 
