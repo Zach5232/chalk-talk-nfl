@@ -65,25 +65,26 @@ SPORTS = {
                   kalshi=dict(h2h="KXNCAAFGAME", spread="KXNCAAFSPREAD", total="KXNCAAFTOTAL"),
                   sd=dict(spread=15.0, total=15.0, tt_home=10.6, tt_away=10.6), max_move=0.0),   # key numbers: exact lines only, like the NFL
     # soccer: 3-way moneyline (home / away / draw, 90 min + stoppage) and half-goal totals. alerts=False: priced
-    # and graded but not posted, until its record says it's worth betting.
-    "epl":     dict(odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, espn="soccer/eng.1",
+    # and graded but not posted, until its record says it's worth betting. Owner (Dec 10): all soccer log-only again --
+    # corrected 3-way closes, Dec 2-9: moneylines -1.8% to -2.2% CLV (~36 plays), totals -4.1% (7).
+    "epl":     dict(alerts=False, odds="soccer_epl", novig="EPL", poly=["epl"], label="EPL", three_way=True, espn="soccer/eng.1",
                     kalshi=dict(h2h="KXEPLGAME", total="KXEPLTOTAL", spread="KXEPLSPREAD"), sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
-    "ucl":     dict(odds="soccer_uefa_champs_league", novig=None, poly=["ucl"], label="UCL", three_way=True,
+    "ucl":     dict(alerts=False, odds="soccer_uefa_champs_league", novig=None, poly=["ucl"], label="UCL", three_way=True,
                     espn="soccer/uefa.champions", kalshi=dict(h2h="KXUCLGAME", total="KXUCLTOTAL", spread="KXUCLSPREAD"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
-    "laliga":  dict(odds="soccer_spain_la_liga", novig=None, poly=["lal"], label="La Liga", three_way=True,
+    "laliga":  dict(alerts=False, odds="soccer_spain_la_liga", novig=None, poly=["lal"], label="La Liga", three_way=True,
                     espn="soccer/esp.1", kalshi=dict(h2h="KXLALIGAGAME", total="KXLALIGATOTAL"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
-    "seriea":  dict(odds="soccer_italy_serie_a", novig=None, poly=["sea"], label="Serie A", three_way=True,
+    "seriea":  dict(alerts=False, odds="soccer_italy_serie_a", novig=None, poly=["sea"], label="Serie A", three_way=True,
                     espn="soccer/ita.1", kalshi=dict(h2h="KXSERIEAGAME", total="KXSERIEATOTAL"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
-    "bundes":  dict(odds="soccer_germany_bundesliga", novig=None, poly=["bun"], label="Bundesliga", three_way=True,
+    "bundes":  dict(alerts=False, odds="soccer_germany_bundesliga", novig=None, poly=["bun"], label="Bundesliga", three_way=True,
                     espn="soccer/ger.1", kalshi=dict(h2h="KXBUNDESLIGAGAME", total="KXBUNDESLIGATOTAL"),
                     sd=dict(total=1.7, spread=1.6), max_move=0.0, markets="h2h,totals"),
-    "ligue1":  dict(odds="soccer_france_ligue_one", novig=None, poly=["fl1"], label="Ligue 1", three_way=True,
+    "ligue1":  dict(alerts=False, odds="soccer_france_ligue_one", novig=None, poly=["fl1"], label="Ligue 1", three_way=True,
                     espn="soccer/fra.1", kalshi=dict(h2h="KXLIGUE1GAME", total="KXLIGUE1TOTAL"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
-    "mls":     dict(odds="soccer_usa_mls", novig="MLS", poly=["mls"], label="MLS", three_way=True,
+    "mls":     dict(alerts=False, odds="soccer_usa_mls", novig="MLS", poly=["mls"], label="MLS", three_way=True,
                     espn="soccer/usa.1", kalshi=dict(h2h="KXMLSGAME", total="KXMLSTOTAL", spread="KXMLSSPREAD"), sd=dict(total=1.7, spread=1.6),
                     max_move=0.0, markets="h2h,totals"),
     # tennis: the Odds API lists each tournament separately ('tennis_atp_paris_masters'); every active one is pulled
@@ -211,7 +212,7 @@ PINFAST_MOVE = 0.015         # Pinnacle's no-vig price moving this much between 
 MOVE_ALT_GAP_MIN = 10        # test day: a game's alternates are re-priced after an exchange / Pinnacle move, at most every 10 min
 CLOSE_ALT_GAP_MIN = 15       # a game with an alternate-line play gets one alternates pull inside the closing window,
                              # unless its alternates were pulled this recently (owner, Dec 7: settle the exchange-alt question)
-TEST_CAPS = {"pinfast": 500, "movealt": 150, "altclose": 200}   # credits per ET day per test (outside the normal daily share)
+TEST_CAPS = {"pinfast": 500, "movealt": 150, "altclose": 200, "soccerx": 120}   # credits per ET day per test (outside the normal daily share)
 # ---- owner (Dec 10): the value is in the last 90 minutes (Dec 2-9 posted plays: within 90 min +1.5% CLV, beat 70%,
 # 31-21; 1.5-4 h -0.8%, 44%) -- from Fri Dec 11: post only inside the hot window (90 min, weekends 2 h), exchange-move
 # re-pricing only inside it, no 9-11 AM CBB window, no closing-alternates pull ----
@@ -242,6 +243,55 @@ def hot_gap_min(now):
 def move_window_h(now):
     """Exchange moves / stale exchange prices trigger a re-price only for games starting within this."""
     return MOVE_WINDOW_H if now < WINDOW_FROM else post_window_h(now)
+
+
+# owner (Dec 10): soccer both-teams-to-score + corner totals, log-only test. Pinnacle prices both and 5 of our books do
+# too (soccerprobe Dec 10). Per-match pulls (~2 credits each): one just after lineups (~60 min out), one for the close.
+SOCCER_X_SPORTS = {"epl", "ucl"}
+SOCCER_X_MARKETS = "btts,alternate_totals_corners"
+SOCCER_X_AT = ((45, 65, "lineups"), (3, 12, "close"))   # minutes before kickoff
+
+
+def soccer_extras(sport, S, now, st):
+    """Pull BTTS + corner totals for matches in a window; raw prices -> private archive; log counts of 2%+ edges
+    vs Pinnacle's no-vig price (never posted -- the review computes CLV from the archive)."""
+    done = S.setdefault("sx_done", {})
+    for gid, g in list(S["games"].items()):
+        mins = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 60
+        for lo, hi, tag in SOCCER_X_AT:
+            if not (lo <= mins <= hi) or tag in done.get(gid, []):
+                continue
+            if not test_ok(st, now, "soccerx", 4):
+                return
+            done.setdefault(gid, []).append(tag)
+            r = requests.get(f"{ODDS}/{SPORTS[sport]['odds']}/events/{gid}/odds", timeout=30, params=dict(
+                apiKey=os.environ.get("ODDS_API_KEY"), bookmakers=",".join(books_for(sport)),
+                markets=SOCCER_X_MARKETS, oddsFormat="american"))
+            test_charge(st, now, "soccerx", int(r.headers.get("x-requests-last") or 0))
+            if not r.ok:
+                log(f"[{sport}] soccer extras ({tag}): HTTP {r.status_code}")
+                continue
+            data = r.json() or {}
+            archive(sport, f"sx_{tag}", dict(gid=gid, start=g["start"], data=data), now)
+            pin, offers = {}, []
+            for b in data.get("bookmakers", []):
+                for m in b.get("markets", []):
+                    by = {}
+                    for o in m.get("outcomes", []):
+                        by.setdefault(o.get("point"), []).append(o)
+                    for pt, os_ in by.items():
+                        if len(os_) != 2:
+                            continue
+                        if b["key"] == "pinnacle":
+                            q = [prob(o["price"]) for o in os_]
+                            for o, v in zip(os_, q):
+                                pin[(m["key"], pt, o["name"])] = v / sum(q)
+                        else:
+                            offers += [(m["key"], pt, o["name"], b["key"], o["price"]) for o in os_]
+            edges = sum(1 for mk, pt, nm, bk, pr in offers if (mk, pt, nm) in pin
+                        and pin[(mk, pt, nm)] * (1 + payout(pr, bk, sport)) - 1 >= 0.02)
+            log(f"[{sport}] soccer extras ({tag}): {len(pin)} Pinnacle prices, {len(offers)} book prices, "
+                f"{edges} at 2%+ vs Pinnacle (log-only)")
 
 
 def test_day(now):
@@ -5017,6 +5067,11 @@ def watch(minutes, sports):
                 st_at[gid] = now.isoformat()
             if steam:
                 reasons.append(f"exchange line move on {len(steam)} game(s)")
+            if s in SOCCER_X_SPORTS:
+                try:
+                    soccer_extras(s, S, now, st)
+                except Exception as e:  # noqa: BLE001 -- the test never stops the scan
+                    log(f"[{s}] soccer extras: {type(e).__name__}: {str(e)[:80]}")
             try:   # testing day: Pinnacle every ~2 min near game time; its moves trigger the same quick re-price
                 pmv = pin_fast(s, S, now, st)
             except Exception as e:  # noqa: BLE001 -- the test never stops the scan
