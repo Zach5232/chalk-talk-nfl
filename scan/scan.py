@@ -212,6 +212,26 @@ MOVE_ALT_GAP_MIN = 10        # test day: a game's alternates are re-priced after
 CLOSE_ALT_GAP_MIN = 15       # a game with an alternate-line play gets one alternates pull inside the closing window,
                              # unless its alternates were pulled this recently (owner, Dec 7: settle the exchange-alt question)
 TEST_CAPS = {"pinfast": 500, "movealt": 150, "altclose": 200}   # credits per ET day per test (outside the normal daily share)
+# ---- owner (Dec 10): the value is in the last 90 minutes (Dec 2-9 posted plays: within 90 min +1.5% CLV, beat 70%,
+# 31-21; 1.5-4 h -0.8%, 44%) -- from Fri Dec 11: post only inside the hot window (90 min, weekends 2 h), exchange-move
+# re-pricing only inside it, no 9-11 AM CBB window, no closing-alternates pull ----
+WINDOW_FROM = datetime(2026, 12, 11, 5, 0, tzinfo=timezone.utc)   # midnight ET
+
+
+def _wkend(now):
+    return now.astimezone(ET).weekday() >= 5
+
+
+def post_window_h(now):
+    """Hours before a start inside which a play is posted (earlier finds are logged + graded, not posted)."""
+    if now < WINDOW_FROM:
+        return POST_WITHIN_H
+    return HOT_WINDOW_H_WEEKEND if _wkend(now) else HOT_WINDOW_H
+
+
+def move_window_h(now):
+    """Exchange moves / stale exchange prices trigger a re-price only for games starting within this."""
+    return MOVE_WINDOW_H if now < WINDOW_FROM else post_window_h(now)
 
 
 def test_day(now):
@@ -3688,7 +3708,7 @@ def record(found, seen, now):
                 seen[pid] = d_
             continue
         hrs_out = (datetime.fromisoformat(g["start"]) - now).total_seconds() / 3600
-        window = float(os.environ.get(f"SCAN_POST_WITHIN_{p['sport'].upper()}", POST_WITHIN_H))
+        window = float(os.environ.get(f"SCAN_POST_WITHIN_{p['sport'].upper()}", post_window_h(now)))
         if hrs_out > window and not sib:   # too far out to trust yet: logged and graded (timing test)
             if not prev:
                 d_ = dict(base, found=now.isoformat(), alerted=False, shadow=True, early=True)
@@ -4920,7 +4940,7 @@ def watch(minutes, sports):
             hot_h, hot_gap = (HOT_WINDOW_H_WEEKEND, HOT_GAP_MIN_WEEKEND) if wkend else (HOT_WINDOW_H, HOT_GAP_MIN)
             soon = [k for k, g in upcoming.items()
                     if datetime.fromisoformat(g["start"]) < now + timedelta(hours=hot_h)]
-            mw = MORNING_WINDOWS.get(s)
+            mw = MORNING_WINDOWS.get(s) if now < WINDOW_FROM else None   # owner (Dec 10): dropped from Dec 11
             et_h = now.astimezone(ET).hour
             if (age_min >= BASE_GAP_MIN and upcoming) or age_min >= 12 * 60:
                 reasons.append("baseline")
@@ -4936,8 +4956,8 @@ def watch(minutes, sports):
                           and now < datetime.fromisoformat(p["start"]) < now + timedelta(minutes=CLOSE_WINDOW_MIN)]
             held = [p for p in seen.values() if p.get("sport") == s and p.get("early") and not p.get("alerted")
                     and p.get("book") not in EXCHANGES
-                    and now < datetime.fromisoformat(p["start"]) < now + timedelta(hours=POST_WITHIN_H)
-                    and pulled and pulled < datetime.fromisoformat(p["start"]) - timedelta(hours=POST_WITHIN_H)]
+                    and now < datetime.fromisoformat(p["start"]) < now + timedelta(hours=post_window_h(now))
+                    and pulled and pulled < datetime.fromisoformat(p["start"]) - timedelta(hours=post_window_h(now))]
             if held and age_min >= 3 and not reasons:
                 reasons.append(f"early find to confirm ({len(held)} held)")   # once, as they come inside 4 hours
             if open_plays and age_min >= 8:
@@ -4970,7 +4990,7 @@ def watch(minutes, sports):
                 if mid is None:
                     continue
                 base = S["mids"].setdefault(gid, mid)
-                if abs(mid - base) >= MOVE_TRIGGER:
+                if abs(mid - base) >= MOVE_TRIGGER and datetime.fromisoformat(upcoming[gid]["start"]) < now + timedelta(hours=move_window_h(now)):
                     moved.append(gid)
             if moved:
                 reasons.append(f"exchanges moved on {len(moved)} game(s)")
@@ -4981,7 +5001,7 @@ def watch(minutes, sports):
                 log(f"[{s}] venue moves: {type(e).__name__}: {str(e)[:80]}")
                 steam = set()
             steam = {gid for gid in steam if gid in upcoming
-                     and datetime.fromisoformat(upcoming[gid]["start"]) < now + timedelta(hours=MOVE_WINDOW_H)}
+                     and datetime.fromisoformat(upcoming[gid]["start"]) < now + timedelta(hours=move_window_h(now))}
             st_at = S.setdefault("steam_at", {})
             for gid in steam:
                 st_at[gid] = now.isoformat()
@@ -5001,7 +5021,7 @@ def watch(minutes, sports):
                 S.setdefault("alt_move", {}).update({gid: now.isoformat() for gid in steam})
             # alternate-line plays in a game about to start: one alternates pull in the closing window, so their close
             # (and Pinnacle's) is a real alternate price, not a 30+ minute old ladder or the formula
-            if s in ALT_SPORTS:
+            if s in ALT_SPORTS and now < WINDOW_FROM:   # owner (Dec 10): closing-alternates pull dropped from Dec 11
                 for p_ in seen.values():
                     if (p_.get("sport") == s and p_.get("kind") in ("spread", "total") and p_.get("off_main")
                             and p_.get("event_id") in S["games"] and not p_.get("close_alt")
@@ -5053,7 +5073,7 @@ def watch(minutes, sports):
                     found.append((x["gid"], x["g"], p, x["size"]))
                 else:   # confirm with a pull only if this price is new (or better than what's logged)
                     old = seen.get(play_id(p, x["gid"]))
-                    near = datetime.fromisoformat(x["g"]["start"]) < now + timedelta(hours=MOVE_WINDOW_H)
+                    near = datetime.fromisoformat(x["g"]["start"]) < now + timedelta(hours=move_window_h(now))
                     if near and (not old or payout(p["odds"], "x", s) > payout(old.get("odds_alerted") or old["odds"], "x", s) + 1e-9):
                         stale.append((x["gid"], x["g"], p, x["size"]))
             if stale:
@@ -5821,6 +5841,9 @@ def selftest():
     FEE_CLOCK[0] = PX_FEE_FROM
     check("ProphetX taker fee from Dec 9 (0.025 P(1-P))", abs(payout(100, "prophetx", "nba") - (1 / (0.5 + 0.025 * 0.25) - 1)) < 1e-9)
     FEE_CLOCK[0] = PX_FEE_FROM - timedelta(minutes=1)
+    check("90-min window from Fri Dec 11 (weekend 2h); 4h / 3h before", post_window_h(WINDOW_FROM - timedelta(minutes=1)) == POST_WITHIN_H
+          and post_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H and post_window_h(WINDOW_FROM + timedelta(days=1, hours=12)) == HOT_WINDOW_H_WEEKEND
+          and move_window_h(WINDOW_FROM - timedelta(minutes=1)) == MOVE_WINDOW_H and move_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H)
     check("ProphetX 2% of winnings before Dec 9", abs(payout(100, "prophetx", "nba") - 0.98) < 1e-9)
     FEE_CLOCK[0] = _fc
     check("american(0.5) = -100/+100", abs(american(0.5)) == 100)
