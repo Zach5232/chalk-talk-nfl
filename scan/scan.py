@@ -229,6 +229,16 @@ def post_window_h(now):
     return HOT_WINDOW_H_WEEKEND if _wkend(now) else HOT_WINDOW_H
 
 
+HOT_GAP_MIN_NEW = 10   # owner (Dec 10, "do 1"): from Dec 11 the window is re-checked every 10 min, weekdays and weekends
+# (weekends were set to 10 but the 15-min minimum pull gap held them at 15; the gap no longer applies to the hot window)
+
+
+def hot_gap_min(now):
+    if now < WINDOW_FROM:
+        return HOT_GAP_MIN_WEEKEND if _wkend(now) else HOT_GAP_MIN
+    return HOT_GAP_MIN_NEW
+
+
 def move_window_h(now):
     """Exchange moves / stale exchange prices trigger a re-price only for games starting within this."""
     return MOVE_WINDOW_H if now < WINDOW_FROM else post_window_h(now)
@@ -4937,7 +4947,7 @@ def watch(minutes, sports):
             age_min = (now - pulled).total_seconds() / 60 if pulled else 1e9
             reasons = []
             wkend = now.astimezone(ET).weekday() >= 5
-            hot_h, hot_gap = (HOT_WINDOW_H_WEEKEND, HOT_GAP_MIN_WEEKEND) if wkend else (HOT_WINDOW_H, HOT_GAP_MIN)
+            hot_h, hot_gap = (HOT_WINDOW_H_WEEKEND if wkend else HOT_WINDOW_H), hot_gap_min(now)
             soon = [k for k, g in upcoming.items()
                     if datetime.fromisoformat(g["start"]) < now + timedelta(hours=hot_h)]
             mw = MORNING_WINDOWS.get(s) if now < WINDOW_FROM else None   # owner (Dec 10): dropped from Dec 11
@@ -5078,7 +5088,8 @@ def watch(minutes, sports):
                         stale.append((x["gid"], x["g"], p, x["size"]))
             if stale:
                 reasons.append(f"{len(stale)} exchange price(s) to confirm")
-            full_now = bool(reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons
+            hot_due = now >= WINDOW_FROM and any(r.startswith("hot window") for r in reasons) and age_min >= hot_gap
+            full_now = bool(reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons or hot_due
                                          or (news and age_min >= NEWS_PULL_GAP_MIN)
                                          or (steam and age_min >= STEAM_PULL_GAP_MIN)))
             qa = S.get("quick_at")
@@ -5841,6 +5852,8 @@ def selftest():
     FEE_CLOCK[0] = PX_FEE_FROM
     check("ProphetX taker fee from Dec 9 (0.025 P(1-P))", abs(payout(100, "prophetx", "nba") - (1 / (0.5 + 0.025 * 0.25) - 1)) < 1e-9)
     FEE_CLOCK[0] = PX_FEE_FROM - timedelta(minutes=1)
+    check("hot window every 10 min from Dec 11 (15 / 10 before)", hot_gap_min(WINDOW_FROM + timedelta(hours=12)) == 10
+          and hot_gap_min(WINDOW_FROM + timedelta(days=1, hours=12)) == 10 and hot_gap_min(WINDOW_FROM - timedelta(hours=12)) == HOT_GAP_MIN)
     check("90-min window from Fri Dec 11 (weekend 2h); 4h / 3h before", post_window_h(WINDOW_FROM - timedelta(minutes=1)) == POST_WITHIN_H
           and post_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H and post_window_h(WINDOW_FROM + timedelta(days=1, hours=12)) == HOT_WINDOW_H_WEEKEND
           and move_window_h(WINDOW_FROM - timedelta(minutes=1)) == MOVE_WINDOW_H and move_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H)
