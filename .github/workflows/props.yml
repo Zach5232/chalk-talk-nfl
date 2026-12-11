@@ -1,0 +1,61 @@
+# Player props from the free exchange feeds (owner, Dec 11 2026): log-only. Every 10 min, Novig + Kalshi prop prices
+# for NBA / NFL / NHL games starting within 4 h (free feeds). No Discord, no database, no odds credits. Snapshots go to the
+# owner's PRIVATE NHL-Model repo (props-archive branch). Each run loops ~5h40m, saves, and starts the next one.
+name: Props collector
+
+on:
+  schedule:
+    - cron: '41 */6 * * *'   # backup start (GitHub's schedule is unreliable; a finished run starts the next)
+  workflow_dispatch:
+
+concurrency:
+  group: props
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests
+      - name: Snapshot loop
+        run: python scan/props.py 340
+      - name: Save snapshots to the private repo
+        if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('parchive/**') != '' }}
+        run: |
+          URL="https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git"
+          if git ls-remote --exit-code --heads "$URL" props-archive >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch props-archive --single-branch "$URL" /tmp/pa
+          else
+            mkdir /tmp/pa && cd /tmp/pa && git init -q -b props-archive && git remote add origin "$URL"
+            printf '# Props collector\nNovig + Kalshi player-prop prices, every 10 min. Private.\n' > README.md
+            cd - >/dev/null
+          fi
+          cp -r parchive/. /tmp/pa/
+          cd /tmp/pa
+          git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
+          git add -A
+          git commit -qm "props snapshots: run ${{ github.run_id }}" || exit 0
+          for i in 1 2 3 4; do (git pull -q --rebase origin props-archive 2>/dev/null || true) && git push -q origin HEAD:props-archive && break || sleep $((i * 10)); done
+          echo "snapshots pushed"
+      - name: Start the next run
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run props.yml --repo "${{ github.repository }}" --ref master
+      - name: After a failure, wait 30 min, then start again (no tight restart loop)
+        if: ${{ failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 1800
+          gh workflow run props.yml --repo "${{ github.repository }}" --ref master
