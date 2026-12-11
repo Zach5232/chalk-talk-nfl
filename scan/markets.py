@@ -27,8 +27,9 @@ KEEP_K = ("ticker", "event_ticker", "yes_sub_title", "floor_strike", "cap_strike
           "yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars", "yes_bid_size", "yes_ask_size",
           "last_price_dollars", "volume", "open_interest", "close_time", "expected_expiration_time", "status")
 CBOE = []  # cdn.cboe.com refuses automated clients (403); off
-PYTH_ASSETS = {"XAU/USD": "metal", "XAG/USD": "metal", "BTC/USD": "crypto", "ETH/USD": "crypto", "SOL/USD": "crypto",
+PYTH_ASSETS_ALL = {"XAU/USD": "metal", "XAG/USD": "metal", "BTC/USD": "crypto", "ETH/USD": "crypto", "SOL/USD": "crypto",
                "XRP/USD": "crypto"}
+PYTH_ASSETS = {}  # Hermes price endpoint now needs an API key (401); off until the owner gets one
 
 
 def log(*a):
