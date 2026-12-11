@@ -74,8 +74,8 @@ def evaluate(coin, c, out):
     lc = np.log(c)
     split = c.index[int(len(c) * 2 / 3)]
     out.append(f"\n## {coin}  ({c.index[0]:%Y-%m-%d} to {c.index[-1]:%Y-%m-%d}, test from {split:%Y-%m-%d})\n")
-    out.append("| signal | ahead | base P(up) test | Q1 train | Q5 train | Q1 test | Q5 test | gap test (Q5-Q1) | z test | passes |")
-    out.append("|---|---|---|---|---|---|---|---|---|---|")
+    out.append("| signal | ahead | base P(up) test | Q1 train | Q5 train | Q1 test | Q5 test | gap test (Q5-Q1) | z test | Q1 / Q5 avg move test (bp) | passes |")
+    out.append("|---|---|---|---|---|---|---|---|---|---|---|")
     hits = []
     for h in HORIZONS:
         fwd = (lc.shift(-h) - lc)
@@ -98,14 +98,16 @@ def evaluate(coin, c, out):
             if ok:
                 hits.append(f"{coin} {col} {h}h: gap {g_te:+.1%} (z {z:+.1f})")
             out.append(f"| {col} | {h}h | {te['up'].mean():.1%} | {p(tr, qtr, 0):.1%} | {p(tr, qtr, 4):.1%} | "
-                       f"{p(te, qte, 0):.1%} | {p(te, qte, 4):.1%} | {g_te:+.1%} | {z:+.1f} | {'YES' if ok else ''} |")
+                       f"{p(te, qte, 0):.1%} | {p(te, qte, 4):.1%} | {g_te:+.1%} | {z:+.1f} | "
+                       f"{te['fwd'][qte == 0].mean() * 1e4:+.1f} / {te['fwd'][qte == 4].mean() * 1e4:+.1f} (sd {te['fwd'].std() * 1e4:.0f}) | "
+                       f"{'YES' if ok else ''} |")
         # classic RSI zones, test period only
         for col in ("rsi_1h", "rsi_1d"):
             d = pd.DataFrame({"x": f[col], "up": (fwd > 0).astype(float), "fwd": fwd}).loc[idx].dropna()
             te = d[(d.index >= split) & (d["fwd"] != 0)]
             z30, z70 = te[te.x < 30], te[te.x > 70]
             out.append(f"| {col} zones | {h}h | {te['up'].mean():.1%} | | | <30: {z30['up'].mean():.1%} (n {len(z30)}) | "
-                       f">70: {z70['up'].mean():.1%} (n {len(z70)}) | | | |")
+                       f">70: {z70['up'].mean():.1%} (n {len(z70)}) | | | | |")
     return hits
 
 
