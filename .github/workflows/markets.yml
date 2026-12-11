@@ -1,0 +1,63 @@
+# Kalshi price ladders + free reference prices (owner, Dec 11 2026): log-only. Every 15 min, crypto / gold / S&P ladders
+# + Deribit / CBOE / Pyth reference prices (free). No Discord, no database, no odds credits. Snapshots go to the
+# owner's PRIVATE NHL-Model repo (markets-archive branch). Each run loops ~5h40m, saves, and starts the next one.
+name: Markets collector
+
+on:
+  schedule:
+    - cron: '53 */6 * * *'   # backup start (GitHub's schedule is unreliable; a finished run starts the next)
+  workflow_dispatch:
+    inputs:
+      minutes: {description: "loop minutes (340 = a full run)", required: false, default: "340"}
+
+concurrency:
+  group: markets
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests
+      - name: Snapshot loop
+        run: python scan/markets.py ${{ inputs.minutes || 340 }}
+      - name: Save snapshots to the private repo
+        if: ${{ always() && env.ARCHIVE_TOKEN != '' && hashFiles('marchive/**') != '' }}
+        run: |
+          URL="https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git"
+          if git ls-remote --exit-code --heads "$URL" markets-archive >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch markets-archive --single-branch "$URL" /tmp/ma
+          else
+            mkdir /tmp/ma && cd /tmp/ma && git init -q -b markets-archive && git remote add origin "$URL"
+            printf '# Markets collector\nKalshi crypto / gold / stock ladders + reference prices, every 15 min. Private.\n' > README.md
+            cd - >/dev/null
+          fi
+          cp -r marchive/. /tmp/ma/
+          cd /tmp/ma
+          git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
+          git add -A
+          git commit -qm "markets snapshots: run ${{ github.run_id }}" || exit 0
+          for i in 1 2 3 4; do (git pull -q --rebase origin markets-archive 2>/dev/null || true) && git push -q origin HEAD:markets-archive && break || sleep $((i * 10)); done
+          echo "snapshots pushed"
+      - name: Start the next run
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run markets.yml --repo "${{ github.repository }}" --ref master
+      - name: After a failure, wait 30 min, then start again (no tight restart loop)
+        if: ${{ failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 1800
+          gh workflow run markets.yml --repo "${{ github.repository }}" --ref master
