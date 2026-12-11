@@ -99,3 +99,16 @@ the month; its picks win more than their prices implied by ~2 SD (per-game), ~1,
 - Historical download for CBB + NBA main lines (~5,000 credits) — not approved yet
 - Props: small sample test later (expensive per market)
 - Showing order-book size on alerts when betting resumes
+
+## Weather (Kalshi daily highs) -- parked, still collecting (Dec 11)
+- Early read (69 settled city-days, Dec 6-10): Kalshi's prices beat our forecast badly (Brier 0.063 vs 0.114).
+  Best bias-corrected version (+1.7F, sigma 1.5) still 0.095; betting 10%+ "edges" lost ~10%. No bets.
+- Owner: keep collecting to revisit with better forecast sources. Ideas for next time: HRRR / NBM (hourly, high
+  resolution), NWS hourly grids, live METAR station obs through the day, radar / satellite for cloud cover and
+  fronts, model-output statistics (MOS) for each settlement station.
+
+## Player props -- free collector started (Dec 11)
+- scan/props.py (props.yml): Novig + Kalshi player props every 10 min for NBA / NFL / NHL games within 4 h ->
+  private props-archive branch. No credits.
+- Close: the last snapshot before tip, exchange no-vig mids blended (free). Optional paid check from Jan 1: one
+  Odds API prop pull per game near tip (Pinnacle where it prices props), ~4-8 credits a game.
