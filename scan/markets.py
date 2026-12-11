@@ -19,13 +19,14 @@ KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
 UA = {"User-Agent": "value-scan-markets", "Accept": "application/json"}
 ARCHIVE_DIR = os.environ.get("MARKETS_ARCHIVE_DIR", "marchive")
 SNAP_MIN = int(os.environ.get("MARKETS_SNAP_MIN", "15"))
-SERIES = ["KXBTCD", "KXETHD", "KXBTCY", "KXETHY", "KXSOLD26", "KXXRPY", "KXBTCMAXMON", "KXETHMAXMON",
+SERIES = ["KXBTC15M", "KXETH15M", "KXBTCD", "KXETHD", "KXBTCY", "KXETHY", "KXSOLD26", "KXXRPY", "KXBTCMAXMON", "KXETHMAXMON",
           "KXGOLDD", "KXGOLDW", "KXGOLDMON", "KXGOLDY", "KXSILVERD", "KXSILVERW", "KXSILVERMON",
           "KXINX", "KXINXW", "KXINXM", "KXINXY", "KXINXEOYCLOSE", "KXNASDAQ100", "KXNASDAQ100W", "KXNASDAQ100M",
           "KXNASDAQ100Y", "KXWTI", "KXWTIW"]
 KEEP_K = ("ticker", "event_ticker", "yes_sub_title", "floor_strike", "cap_strike", "strike_type",
           "yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars", "yes_bid_size", "yes_ask_size",
-          "last_price_dollars", "volume", "open_interest", "close_time", "expected_expiration_time", "status")
+          "last_price_dollars", "volume", "open_interest", "close_time", "expected_expiration_time", "status",
+          "yes_bid_size_fp", "yes_ask_size_fp", "volume_fp", "open_interest_fp", "open_time")
 CBOE = []  # cdn.cboe.com refuses automated clients (403); off
 PYTH_ASSETS_ALL = {"XAU/USD": "metal", "XAG/USD": "metal", "BTC/USD": "crypto", "ETH/USD": "crypto", "SOL/USD": "crypto",
                "XRP/USD": "crypto"}
