@@ -26,7 +26,7 @@ SERIES = ["KXBTCD", "KXETHD", "KXBTCY", "KXETHY", "KXSOLD26", "KXXRPY", "KXBTCMA
 KEEP_K = ("ticker", "event_ticker", "yes_sub_title", "floor_strike", "cap_strike", "strike_type",
           "yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars", "yes_bid_size", "yes_ask_size",
           "last_price_dollars", "volume", "open_interest", "close_time", "expected_expiration_time", "status")
-CBOE = ["_VIX", "_VXN", "_GVZ", "_OVX", "_SPX", "_NDX"]
+CBOE = []  # cdn.cboe.com refuses automated clients (403); off
 PYTH_ASSETS = {"XAU/USD": "metal", "XAG/USD": "metal", "BTC/USD": "crypto", "ETH/USD": "crypto", "SOL/USD": "crypto",
                "XRP/USD": "crypto"}
 
@@ -129,14 +129,17 @@ _PYTH_IDS = {}
 
 def pyth():
     if not _PYTH_IDS:
-        for sym, at in PYTH_ASSETS.items():
+        for sym in PYTH_ASSETS:
+            base = sym.split("/")[0]
             try:
-                for f in jget("https://hermes.pyth.network/v2/price_feeds", dict(query=sym.split("/")[0], asset_type=at)):
-                    a = f.get("attributes", {})
-                    if a.get("display_symbol") == sym or a.get("symbol", "").endswith(sym.replace("/", "")) or \
-                            a.get("generic_symbol") == sym.replace("/", ""):
-                        _PYTH_IDS[sym] = f["id"]
-                        break
+                feeds = jget("https://hermes.pyth.network/v2/price_feeds", dict(query=base))
+                hit = [f for f in feeds if (f.get("attributes") or {}).get("display_symbol") == sym] or \
+                      [f for f in feeds if (f.get("attributes") or {}).get("base") == base
+                       and (f.get("attributes") or {}).get("quote_currency") == "USD"]
+                if hit:
+                    _PYTH_IDS[sym] = hit[0]["id"]
+                else:
+                    log(f"pyth lookup {sym}: no match in {len(feeds)} feeds")
             except Exception as e:  # noqa: BLE001
                 log(f"pyth lookup {sym}: {type(e).__name__}: {str(e)[:80]}")
     if not _PYTH_IDS:
