@@ -1,0 +1,22 @@
+# One-off research scripts (owner-approved). Runs a script from scan/research and prints the results to the job
+# summary. Free public data only; no odds credits, no Discord, no database.
+name: Research
+
+on:
+  workflow_dispatch:
+    inputs:
+      script: {description: "script in scan/research", required: true, default: "momo.py"}
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests pandas numpy
+      - run: python "scan/research/${{ inputs.script }}"
