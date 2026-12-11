@@ -133,13 +133,14 @@ def pyth():
             base = sym.split("/")[0]
             try:
                 feeds = jget("https://hermes.pyth.network/v2/price_feeds", dict(query=base))
-                hit = [f for f in feeds if (f.get("attributes") or {}).get("display_symbol") == sym] or \
-                      [f for f in feeds if (f.get("attributes") or {}).get("base") == base
-                       and (f.get("attributes") or {}).get("quote_currency") == "USD"]
+                def _ok(f):
+                    vals = [str(v).upper() for v in (f.get("attributes") or {}).values()]
+                    return any(v == sym or v.endswith("." + sym) or v == sym.replace("/", "") for v in vals)
+                hit = [f for f in feeds if _ok(f)]
                 if hit:
                     _PYTH_IDS[sym] = hit[0]["id"]
                 else:
-                    log(f"pyth lookup {sym}: no match in {len(feeds)} feeds")
+                    log(f"pyth lookup {sym}: no match in {len(feeds)} feeds; sample {str(feeds[:1])[:300]}")
             except Exception as e:  # noqa: BLE001
                 log(f"pyth lookup {sym}: {type(e).__name__}: {str(e)[:80]}")
     if not _PYTH_IDS:
