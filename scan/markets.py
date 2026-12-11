@@ -185,9 +185,14 @@ def main(minutes):
                 last_opt = time.time()
         except Exception as e:  # noqa: BLE001
             log(f"snapshot failed: {type(e).__name__}: {str(e)[:120]}")
-        if time.time() + SNAP_MIN * 60 > t_end:
+        # next snapshot 1 minute after a quarter hour, so each Kalshi 15-minute window is seen just after it opens
+        now = time.time()
+        nxt = math.floor((now - 60) / 900) * 900 + 960
+        if nxt - now < 120:
+            nxt += 900
+        if nxt > t_end:
             break
-        time.sleep(SNAP_MIN * 60)
+        time.sleep(nxt - now)
 
 
 if __name__ == "__main__":
