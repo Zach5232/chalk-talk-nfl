@@ -3507,7 +3507,8 @@ def alert_text(p, g, first=None):
     elif p.get("tier") == "test":
         tier = f"🧪 **Test -- ${TEST_STAKE_USD} max** · " + "; ".join(p.get("tier_why") or []) + "\n"
     if p.get("alt_pilot"):
-        tier += "🧪 **Alt-line pilot** -- sportsbook alternate line, 1-week trial\n"
+        tier += (f"🧪 **Pilot** -- not Pinnacle's main number ({p.get('off_main') or 0:g} pts off; may be this book's "
+                 f"main line), 1-week trial\n")
     if fast_edge(p):
         tier += "⚡ **Bet now** -- about half of prices like this are gone within 10 min\n"
     txt = (tier + f"🔎 **{SPORTS[p['sport']]['label']}** {g['away']}{at_}{g['home']} · {t} ET{small}\n"
