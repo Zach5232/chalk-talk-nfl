@@ -3506,6 +3506,8 @@ def alert_text(p, g, first=None):
         tier = "🟢 **Solid**\n"
     elif p.get("tier") == "test":
         tier = f"🧪 **Test -- ${TEST_STAKE_USD} max** · " + "; ".join(p.get("tier_why") or []) + "\n"
+    if p.get("alt_pilot"):
+        tier += "🧪 **Alt-line pilot** -- sportsbook alternate line, 1-week trial\n"
     if fast_edge(p):
         tier += "⚡ **Bet now** -- about half of prices like this are gone within 10 min\n"
     txt = (tier + f"🔎 **{SPORTS[p['sport']]['label']}** {g['away']}{at_}{g['home']} · {t} ET{small}\n"
@@ -3730,9 +3732,32 @@ def _taken_note(kind, text, o, p, g=None):
             f"${stake * d_o:,.2f} back either way ({'+' if stake * d_o - stake - hedge >= 0 else '-'}${abs(stake * d_o - stake - hedge):,.2f} locked).")
 
 
+ALT_PILOT_FROM = datetime(2026, 12, 12, 5, 0, tzinfo=timezone.utc)   # owner (Dec 12): 1-week pilot
+ALT_PILOT_TO = ALT_PILOT_FROM + timedelta(days=7)
+ALT_PILOT_MIN_P = 0.30
+
+
+def alt_pilot(p, now):
+    """Owner (Dec 12, "yes"): sportsbook alternate spreads / totals, logged as tests until now, are posted for one week.
+    Dec 5-12 archive, found inside the 90-min window: sportsbook alts beat the close 75% (n=178, CLV +1.0%); at a
+    30%+ chance 79% (+1.5%); exchange alts lost (-0.8%, 41%) and stay log-only. Same 3% bar, normal stakes; the
+    usual window / stale-price / one-per-game-side rules still apply."""
+    if not (ALT_PILOT_FROM <= now < ALT_PILOT_TO) or not p.get("test") or p.get("book") in EXCHANGES:
+        return p
+    if p.get("kind") not in ("spread", "total") or not p.get("off_main") or p.get("tt") or p.get("avar") \
+            or p.get("nopin") or p.get("led_by") or p.get("below_test_floor") or p.get("overcap"):
+        return p
+    if not (BAR <= (p.get("ev") or 0) <= MAX_EV) or min(p.get("p_fair") or 0, p.get("price_prob") or 0) < ALT_PILOT_MIN_P:
+        return p
+    q = {k: v for k, v in p.items() if k not in ("test", "legacy", "tier", "tier_why")}
+    q["alt_pilot"] = True
+    return q
+
+
 def record(found, seen, now):
     """Save new plays. A game/market/side is posted once; a better number later (same line 10+ cents better, or
     another line with 2%+ more EV) edits that same Discord message instead of posting again."""
+    found = [(gid, g, alt_pilot(p, now), size) for gid, g, p, size in found]
     best = {}
     for gid, g, p, size in found:   # one play per game / market / side: the best EV across books and alt lines
         k = (p["sport"], gid, p["kind"], p["side"], bool(p.get("test")), str(p.get("led_by") or ""), bool(p.get("nopin")), bool(p.get("avar")),   # test plays never crowd out real ones,
@@ -5922,6 +5947,12 @@ def selftest():
     FEE_CLOCK[0] = PX_FEE_FROM
     check("ProphetX taker fee from Dec 9 (0.025 P(1-P))", abs(payout(100, "prophetx", "nba") - (1 / (0.5 + 0.025 * 0.25) - 1)) < 1e-9)
     FEE_CLOCK[0] = PX_FEE_FROM - timedelta(minutes=1)
+    _ap = dict(test=True, legacy=True, book="hardrockbet", kind="spread", off_main=2.0, ev=0.035, p_fair=0.55, price_prob=0.53)
+    check("alt pilot: sportsbook alts 3%+ at 30%+ posted Dec 12-18 only; exchanges / long shots stay logged",
+          alt_pilot(_ap, ALT_PILOT_FROM + timedelta(days=1)).get("alt_pilot") and not alt_pilot(_ap, ALT_PILOT_FROM + timedelta(days=1)).get("test")
+          and alt_pilot(_ap, ALT_PILOT_TO).get("test") and alt_pilot(dict(_ap, book="novig"), ALT_PILOT_FROM).get("test")
+          and alt_pilot(dict(_ap, price_prob=0.25), ALT_PILOT_FROM).get("test") and alt_pilot(dict(_ap, ev=0.025), ALT_PILOT_FROM).get("test")
+          and alt_pilot(dict(_ap, off_main=0.0), ALT_PILOT_FROM).get("test"))
     check("bet-now tag: ProphetX 6%+, NBA, moneylines at exchanges only",
           fast_edge(dict(book="prophetx", ev=0.065, sport="ncaab", kind="spread")) and not fast_edge(dict(book="prophetx", ev=0.05, sport="ncaab", kind="spread"))
           and fast_edge(dict(book="novig", ev=0.03, sport="nba", kind="total")) and fast_edge(dict(book="kalshi", ev=0.03, sport="nhl", kind="h2h"))
