@@ -3483,6 +3483,13 @@ def price_str(odds, book, p=None):
     return f"{_pct(p)}¢ ({odds:+d})" if book in EXCHANGES else f"{odds:+d} ({_pct(p)}%)"
 
 
+def fast_edge(p):
+    """Owner (Dec 12): alerts whose price usually vanishes fast get a 'bet now' tag. Dec 4-11 archive, alerted exchange
+    prices still there 10 min later: all 78%, ProphetX EV 6%+ 53%, NBA 47%, moneylines 56%."""
+    return p.get("book") in EXCHANGES and ((p["book"] == "prophetx" and p.get("ev", 0) >= 0.06)
+                                           or p.get("sport") == "nba" or p.get("kind") == "h2h")
+
+
 def alert_text(p, g, first=None):
     """first = the play doc that was originally posted, when this is an in-place update."""
     t = datetime.fromisoformat(g["start"]).astimezone(ET).strftime("%a %-I:%M %p")
@@ -3499,6 +3506,8 @@ def alert_text(p, g, first=None):
         tier = "🟢 **Solid**\n"
     elif p.get("tier") == "test":
         tier = f"🧪 **Test -- ${TEST_STAKE_USD} max** · " + "; ".join(p.get("tier_why") or []) + "\n"
+    if fast_edge(p):
+        tier += "⚡ **Bet now** -- about half of prices like this are gone within 10 min\n"
     txt = (tier + f"🔎 **{SPORTS[p['sport']]['label']}** {g['away']}{at_}{g['home']} · {t} ET{small}\n"
            f"**{p['label']} · {price_str(p['odds'], p['book'], p.get('price_prob'))} @ {bk}**\n"
            f"Fair {_pct(p['p_fair'])}% ({p['fair_odds']:+d}) · EV {p['ev']:+.1%} · bet ${p['stake_usd']:g} to win ${p.get('to_win') or p['stake_usd'] * payout(p['odds'], p['book'], p['sport']):,.0f}"
@@ -5913,6 +5922,10 @@ def selftest():
     FEE_CLOCK[0] = PX_FEE_FROM
     check("ProphetX taker fee from Dec 9 (0.025 P(1-P))", abs(payout(100, "prophetx", "nba") - (1 / (0.5 + 0.025 * 0.25) - 1)) < 1e-9)
     FEE_CLOCK[0] = PX_FEE_FROM - timedelta(minutes=1)
+    check("bet-now tag: ProphetX 6%+, NBA, moneylines at exchanges only",
+          fast_edge(dict(book="prophetx", ev=0.065, sport="ncaab", kind="spread")) and not fast_edge(dict(book="prophetx", ev=0.05, sport="ncaab", kind="spread"))
+          and fast_edge(dict(book="novig", ev=0.03, sport="nba", kind="total")) and fast_edge(dict(book="kalshi", ev=0.03, sport="nhl", kind="h2h"))
+          and not fast_edge(dict(book="fanduel", ev=0.08, sport="nba", kind="h2h")))
     check("hot window every 10 min from Dec 11 (15 / 10 before)", hot_gap_min(WINDOW_FROM + timedelta(hours=12)) == 10
           and hot_gap_min(WINDOW_FROM + timedelta(days=1, hours=12)) == 10 and hot_gap_min(WINDOW_FROM - timedelta(hours=12)) == HOT_GAP_MIN)
     check("90-min window from Fri Dec 11 (weekend 2h); 4h / 3h before", post_window_h(WINDOW_FROM - timedelta(minutes=1)) == POST_WITHIN_H
