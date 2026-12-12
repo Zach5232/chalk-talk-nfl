@@ -1,0 +1,49 @@
+# College basketball conference-champion tracker (owner, Dec 12 2026): PAPER ONLY. Once a day: model chance per team
+# (Pinnacle spreads from the private odds archive + ESPN schedule, no new odds credits) next to Kalshi's price.
+# Saved to the owner's PRIVATE NHL-Model repo (confsim-archive branch). No Discord, no alerts. Log prints counts only.
+name: Conference sim (paper)
+
+on:
+  schedule:
+    - cron: '23 16 * * *'   # 11:23 AM ET
+  workflow_dispatch:
+
+concurrency:
+  group: confsim
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ARCHIVE_TOKEN: ${{ secrets.ODDS_ARCHIVE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests numpy
+      - name: Load the tracker's files from the private repo
+        if: ${{ env.ARCHIVE_TOKEN != '' }}
+        run: |
+          URL="https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git"
+          if git ls-remote --exit-code --heads "$URL" confsim-archive >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch confsim-archive --single-branch "$URL" /tmp/cs
+          else
+            mkdir /tmp/cs && cd /tmp/cs && git init -q -b confsim-archive && git remote add origin "$URL"
+            printf '# Conference sim (paper)\nDaily model vs Kalshi, college basketball conference champions. Private.\n' > README.md
+          fi
+      - name: Simulate
+        run: python scan/confsim.py /tmp/cs
+      - name: Save to the private repo
+        if: ${{ env.ARCHIVE_TOKEN != '' }}
+        run: |
+          cd /tmp/cs
+          git config user.name "scanner"; git config user.email "scanner@users.noreply.github.com"
+          git add -A
+          git commit -qm "conference sim: run ${{ github.run_id }}" || exit 0
+          for i in 1 2 3 4; do (git pull -q --rebase origin confsim-archive 2>/dev/null || true) && git push -q origin HEAD:confsim-archive && break || sleep $((i * 10)); done
+          echo "saved"
