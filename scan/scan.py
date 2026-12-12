@@ -239,6 +239,32 @@ HOT_GAP_MIN_NEW = 10   # owner (Dec 10, "do 1"): from Dec 11 the window is re-ch
 # (weekends were set to 10 but the 15-min minimum pull gap held them at 15; the gap no longer applies to the hot window)
 
 
+# owner (Dec 12, "do the soccer to basketball swap"): log-only leagues (soccer) get no hot-window / quick / move pulls --
+# only the early look and the closing line (enough to grade). The credits go to weekend basketball: within 45 min of a
+# tip, ncaab / nba are re-pulled every 5 min. Review with the Dec 15 data.
+SWAP_FROM = datetime(2026, 12, 12, 16, 0, tzinfo=timezone.utc)
+FAST_TIP_SPORTS = {"ncaab", "nba"}
+FAST_TIP_MIN = 45
+FAST_TIP_GAP = 5
+LOG_ONLY_PULL_REASONS = ("baseline", "closing line", "no games known")
+
+
+def fast_tip_gap(s, upcoming, now, gap):
+    """Weekend basketball: the hot-window gap drops to FAST_TIP_GAP when a game tips within FAST_TIP_MIN."""
+    if now < SWAP_FROM or s not in FAST_TIP_SPORTS or not _wkend(now):
+        return gap
+    if any(now < datetime.fromisoformat(g["start"]) < now + timedelta(minutes=FAST_TIP_MIN) for g in upcoming.values()):
+        return min(gap, FAST_TIP_GAP)
+    return gap
+
+
+def log_only_reasons(s, reasons, now):
+    """Log-only leagues: drop every pull reason but the early look, the closing line and the empty-day retry."""
+    if now < SWAP_FROM or SPORTS[s].get("alerts", True):
+        return reasons
+    return [r for r in reasons if r.startswith(LOG_ONLY_PULL_REASONS)]
+
+
 def hot_gap_min(now):
     if now < WINDOW_FROM:
         return HOT_GAP_MIN_WEEKEND if _wkend(now) else HOT_GAP_MIN
@@ -5039,6 +5065,7 @@ def watch(minutes, sports):
             reasons = []
             wkend = now.astimezone(ET).weekday() >= 5
             hot_h, hot_gap = (HOT_WINDOW_H_WEEKEND if wkend else HOT_WINDOW_H), hot_gap_min(now)
+            hot_gap = fast_tip_gap(s, upcoming, now, hot_gap)
             soon = [k for k, g in upcoming.items()
                     if datetime.fromisoformat(g["start"]) < now + timedelta(hours=hot_h)]
             mw = MORNING_WINDOWS.get(s) if now < WINDOW_FROM else None   # owner (Dec 10): dropped from Dec 11
@@ -5184,12 +5211,14 @@ def watch(minutes, sports):
                         stale.append((x["gid"], x["g"], p, x["size"]))
             if stale:
                 reasons.append(f"{len(stale)} exchange price(s) to confirm")
+            log_only = now >= SWAP_FROM and not SPORTS[s].get("alerts", True)
+            reasons = log_only_reasons(s, reasons, now)
             hot_due = now >= WINDOW_FROM and any(r.startswith("hot window") for r in reasons) and age_min >= hot_gap
             full_now = bool(reasons and (age_min >= MIN_PULL_GAP_MIN or "closing line" in reasons or hot_due
                                          or (news and age_min >= NEWS_PULL_GAP_MIN)
                                          or (steam and age_min >= STEAM_PULL_GAP_MIN)))
             qa = S.get("quick_at")
-            if (not full_now and steam and age_min >= QUICK_GAP_MIN
+            if (not full_now and steam and not log_only and age_min >= QUICK_GAP_MIN
                     and (not qa or (now - datetime.fromisoformat(qa)).total_seconds() >= QUICK_GAP_MIN * 60)):
                 kinds = set().union(*[(S.get("moved_kinds") or {}).get(g_, set()) for g_ in steam])
                 allowed = SPORTS[s].get("markets", "h2h,spreads,totals").split(",")
@@ -5964,6 +5993,15 @@ def selftest():
           and post_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H and post_window_h(WINDOW_FROM + timedelta(days=1, hours=12)) == HOT_WINDOW_H_WEEKEND
           and move_window_h(WINDOW_FROM - timedelta(minutes=1)) == MOVE_WINDOW_H and move_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H)
     check("ProphetX 2% of winnings before Dec 9", abs(payout(100, "prophetx", "nba") - 0.98) < 1e-9)
+    _sat = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc); _mon = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+    _g = lambda t, m: {"x": {"start": (t + timedelta(minutes=m)).isoformat()}}
+    check("swap: weekend ncaab/nba 5-min gap within 45 min of tip only; soccer keeps baseline / closing line only",
+          fast_tip_gap("ncaab", _g(_sat, 30), _sat, 10) == 5 and fast_tip_gap("nba", _g(_sat, 60), _sat, 10) == 10
+          and fast_tip_gap("nhl", _g(_sat, 30), _sat, 10) == 10 and fast_tip_gap("ncaab", _g(_mon, 30), _mon, 10) == 10
+          and fast_tip_gap("ncaab", _g(SWAP_FROM - timedelta(hours=1), 30), SWAP_FROM - timedelta(hours=1), 10) == 10
+          and log_only_reasons("epl", ["baseline", "hot window (2 game(s) within 2h)", "closing line", "exchange line move on 1 game(s)"], _sat)
+          == ["baseline", "closing line"]
+          and log_only_reasons("ncaab", ["hot window (1 game(s) within 2h)"], _sat) == ["hot window (1 game(s) within 2h)"])
     FEE_CLOCK[0] = _fc
     check("american(0.5) = -100/+100", abs(american(0.5)) == 100)
     check("price_str exchange cents", price_str(115, "novig", 0.465).startswith("46.5"))
