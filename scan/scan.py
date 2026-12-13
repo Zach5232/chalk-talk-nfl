@@ -243,7 +243,8 @@ HOT_GAP_MIN_NEW = 10   # owner (Dec 10, "do 1"): from Dec 11 the window is re-ch
 # only the early look and the closing line (enough to grade). The credits go to weekend basketball: within 45 min of a
 # tip, ncaab / nba are re-pulled every 5 min. Review with the Dec 15 data.
 SWAP_FROM = datetime(2026, 12, 12, 16, 0, tzinfo=timezone.utc)
-FAST_TIP_SPORTS = {"ncaab", "nba"}
+FAST_TIP_SPORTS = set()   # off (Dec 13): Saturday ncaab tips every half hour, so 5-min pulls ran all afternoon and used
+# the whole day's credits by 5:45 PM ET -- the evening slate got almost no sportsbook pulls. Was {"ncaab", "nba"}.
 FAST_TIP_MIN = 45
 FAST_TIP_GAP = 5
 LOG_ONLY_PULL_REASONS = ("baseline", "closing line", "no games known")
@@ -5996,7 +5997,7 @@ def selftest():
     _sat = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc); _mon = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
     _g = lambda t, m: {"x": {"start": (t + timedelta(minutes=m)).isoformat()}}
     check("swap: weekend ncaab/nba 5-min gap within 45 min of tip only; soccer keeps baseline / closing line only",
-          fast_tip_gap("ncaab", _g(_sat, 30), _sat, 10) == 5 and fast_tip_gap("nba", _g(_sat, 60), _sat, 10) == 10
+          (fast_tip_gap("ncaab", _g(_sat, 30), _sat, 10) == (5 if "ncaab" in FAST_TIP_SPORTS else 10)) and fast_tip_gap("nba", _g(_sat, 60), _sat, 10) == 10
           and fast_tip_gap("nhl", _g(_sat, 30), _sat, 10) == 10 and fast_tip_gap("ncaab", _g(_mon, 30), _mon, 10) == 10
           and fast_tip_gap("ncaab", _g(SWAP_FROM - timedelta(hours=1), 30), SWAP_FROM - timedelta(hours=1), 10) == 10
           and log_only_reasons("epl", ["baseline", "hot window (2 game(s) within 2h)", "closing line", "exchange line move on 1 game(s)"], _sat)
