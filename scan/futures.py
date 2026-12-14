@@ -617,6 +617,22 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
     return n
 
 
+DASH_V = 2       # board layout version: a change re-posts the whole board once, in order
+DASH_SPARE = 1   # blank spare messages kept under each sport's dashboard, so it can grow without a new post
+
+
+def dash_chunks(lines, size=1900):
+    """Split a dashboard into Discord-sized messages (whole lines)."""
+    text, chunks = "", []
+    for ln in lines:
+        if text and len(text) + len(ln) + 1 > size:
+            chunks.append(text)
+            text = ""
+        text += ln + "\n"
+    chunks.append(text)
+    return chunks
+
+
 def dashboards(board, st):
     """One pinned message per sport (edited daily): top of each market, fair chance, 7-day move, best price."""
     bch = board_thread(st) if not S.DRY else None
@@ -629,6 +645,7 @@ def dashboards(board, st):
                 except Exception:  # noqa: BLE001
                     pass
         ids = {}
+    all_chunks = {}
     for sport, mkts in board.items():
         lines = ["\u200b", f"# {SPORT_LABEL.get(sport, sport)} futures",
                  f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · fair chance · 7-day move · fair odds · best price · "
@@ -675,24 +692,39 @@ def dashboards(board, st):
                 bp = f" · best {odds_str(b[1])} {S.BOOK_NAMES.get(b[0], b[0])}{good}" if b else ""
                 lines.append(f"• {r['name']} — **{pct(r['fair'])}**{mv} · fair **{odds_str(S.american(r['fair']))}**{bp}")
         lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]   # divider + space before the next sport
-        text, chunks = "", []
-        for ln in lines:
-            if len(text) + len(ln) + 1 > 1900:
-                chunks.append(text)
-                text = ""
-            text += ln + "\n"
-        chunks.append(text)
+        all_chunks[sport] = dash_chunks(lines)
+    # owner (Dec 14): the board is edited in place, never added to. A sport that outgrows its messages used to get a new
+    # one at the bottom (out of order, a new post). Now: each sport keeps DASH_SPARE blank spare message(s); if it still
+    # outgrows them, the whole board is deleted and re-posted once, in order, with fresh spares.
+    rebuild = st.get("dash_v") != DASH_V or \
+        any(len(ch) > len(ids.get(sp) or []) for sp, ch in all_chunks.items() if ids.get(sp)) or \
+        (ids and any(not ids.get(sp) for sp in all_chunks))
+    if rebuild and not S.DRY:
+        for old_ids in ids.values():
+            for mid in old_ids:
+                try:
+                    S.bot("DELETE", f"/channels/{bch}/messages/{mid}")
+                except Exception:  # noqa: BLE001
+                    pass
+        ids = {}
+    for sport in [sp for sp in ids if sp not in all_chunks]:   # a sport left the board: blank its messages
+        for mid in ids[sport]:
+            post("\u200b", edit_id=mid, ch=bch)
+    moved = False
+    for sport, chunks in all_chunks.items():
         old = ids.get(sport) or []
+        slots = old if old else [None] * (len(chunks) + DASH_SPARE)
         new = []
-        for i, ch in enumerate(chunks):
-            mid = post(ch, edit_id=old[i] if i < len(old) else None, ch=bch)
-            if mid and (i >= len(old) or mid != old[i]):
+        for i, mid0 in enumerate(slots):
+            ch = chunks[i] if i < len(chunks) else "\u200b"   # board got shorter (or a spare): a blank message
+            mid = post(ch, edit_id=mid0, ch=bch)
+            if mid and mid != mid0 and i < len(chunks):
                 pin(mid, bch)
+            moved = moved or bool(mid0 and mid != mid0)   # an edit failed (message deleted?): it went to the bottom
             new.append(mid)
-        for extra in old[len(chunks):]:   # board got shorter: blank the leftover message
-            post("​", edit_id=extra, ch=bch)
         ids[sport] = new
     st["dash"] = ids
+    st["dash_v"] = 0 if moved else DASH_V   # out of order: rebuild the board on the next run
     st["dash_ch"] = bch
     if _BTH[0]:
         st["board_thread"] = _BTH[0]
