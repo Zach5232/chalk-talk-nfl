@@ -428,6 +428,18 @@ def sides_of(row):
     return ("a", "b", "d") if "d" in row else ("a", "b")
 
 
+def bally_flipped(r, rows):
+    """Bally Bet's feed sometimes swaps the sign of a +-0.5 spread (Dec 12, 13, 14: same prices as BetRivers -- same
+    Kambi platform -- with the points flipped; Raptors +0.5 -109 posted when Bally's real line was Raptors -0.5 -109).
+    Drop a Bally spread that mirrors BetRivers, and Bally's +-0.5 lines when BetRivers can't vouch for them."""
+    if r["book"] != "ballybet":
+        return False
+    twin = next((x for x in rows if x["book"] == "betrivers"), None)
+    if twin is None:
+        return abs(r["line"]) == 0.5
+    return r["line"] == -twin["line"] and r["line"] != 0 and {r["a"], r["b"]} == {twin["a"], twin["b"]}
+
+
 def quotes(event, three_way=False):
     """{kind: [{book, line, a, b[, d]}]}, a = home / over, b = away / under, d = draw (soccer moneyline)."""
     home, away = event["home_team"], event["away_team"]
@@ -443,6 +455,7 @@ def quotes(event, three_way=False):
                 out["spread"].append(dict(book=bm["key"], line=o[home]["point"], a=o[home]["price"], b=o[away]["price"]))
             elif mk["key"] == "totals" and "Over" in o and "Under" in o and o["Over"].get("point") == o["Under"].get("point"):
                 out["total"].append(dict(book=bm["key"], line=o["Over"]["point"], a=o["Over"]["price"], b=o["Under"]["price"]))
+    out["spread"] = [r for r in out["spread"] if not bally_flipped(r, out["spread"])]
     for k, rows in out.items():   # drop dead quotes and lines far from the pack
         rows = [r for r in rows if all(100 <= abs(float(r[s])) <= 1500 for s in sides_of(r))]
         if three_way and k == "total":   # soccer: half-goal lines only (quarter lines half-push)
@@ -6001,6 +6014,11 @@ def selftest():
     _r3 = {r["name"]: r["fair"] for r in _F.price_market("nhlpres", "nhl", {"A": _sel(0.46, 0.47), "B": _sel(0.14, 0.15)}, {})[0]}
     check("futures: partial Kalshi field not inflated; overround still removed",
           abs(_r1["A"] - 0.89) < 1e-6 and abs(sum(_r2.values()) - 1) < 1e-6 and abs(_r3["A"] - 0.465) < 1e-6)
+    _ev = {"home_team": "H", "away_team": "A", "bookmakers": [
+        {"key": k_, "markets": [{"key": "spreads", "outcomes": [{"name": "H", "point": pt, "price": -113}, {"name": "A", "point": -pt, "price": -109}]}]}
+        for k_, pt in (("ballybet", -0.5), ("betrivers", 0.5), ("fanduel", 1.5), ("pinnacle", 1.5))]}
+    check("Bally's sign-flipped +-0.5 spread (mirror of BetRivers) is dropped; BetRivers kept",
+          [r["book"] for r in quotes(_ev)["spread"]] == ["betrivers", "fanduel", "pinnacle"])
     _sat = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc); _mon = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
     _g = lambda t, m: {"x": {"start": (t + timedelta(minutes=m)).isoformat()}}
     check("swap: weekend ncaab/nba 5-min gap within 45 min of tip only; soccer keeps baseline / closing line only",
