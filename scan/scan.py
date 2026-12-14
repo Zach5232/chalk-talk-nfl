@@ -175,7 +175,7 @@ REPOST_CENTS = 10          # alert the same play again only if the price improve
 BANKROLL = float(os.environ.get("SCAN_BANKROLL", "2000"))
 EXPOSURE_CAP = float(os.environ.get("SCAN_EXPOSURE", "0"))   # 0 = off. If set (e.g. 0.5): over that share pending, only 5%+ EV posts
 EXPOSURE_OVERRIDE_EV = 0.05
-KELLY = 1 / 4   # owner (Dec 14): raised from 1/8 after 172 bets at +2.8% avg CLV (Juice Reel); test tier stays $5
+KELLY = 1 / 4   # owner (Dec 14): raised from 1/8 after 172 bets at +2.8% avg CLV (Juice Reel); test tier $10
 MAX_STAKE = 0.02
 
 
@@ -818,7 +818,7 @@ def thin_alt(g, kind, line, book):
 POST_FLOOR_P = 0.15   # owner (Dec 5): betting floor -- under 15% (fair or price) is logged only, never posted
 TEST_FLOOR_P = 0.30   # owner (Dec 5, kept for good Dec 6): only test-tier plays at a 30%+ chance (fair and price) are
 # posted. Replay Dec 2-6: far alternates at 15-30% lost 11.5% (898 plays)
-TEST_STAKE_USD = 5   # owner (Dec 5): test-tier alerts are capped at $5
+TEST_STAKE_USD = 10   # owner (Dec 14): "test can be higher" -- doubled with Kelly (was $5 from Dec 5)
 TIER_MIN_SRC, TIER_PIN_GAP = 3, 0.02   # owner (Dec 5): 3 sources (Pinnacle check is the extra one)
 
 
