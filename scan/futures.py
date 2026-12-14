@@ -620,6 +620,120 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
     return n
 
 
+
+SHORT_BOOK = {"fanduel": "FD", "betmgm": "MGM", "williamhill_us": "Caesars", "betonlineag": "BetOnline", "espnbet": "ESPN",
+              "betrivers": "BetRivers", "ballybet": "Bally", "kalshi": "Kalshi", "polymarket": "Poly", "novig": "Novig",
+              "prophetx": "PX", "fanatics": "Fanatics", "hardrockbet": "HardRock", "fliff": "Fliff", "bet365": "bet365"}
+SHOW_WINNER, SHOW_PROP = 6, 10   # rows per market on the board (owner, Dec 14: shorter board)
+MOVE_SHOW = 0.03                 # 'biggest moves' list: 3+ points in 7 days
+
+
+def _bk(b):
+    return SHORT_BOOK.get(b, S.BOOK_NAMES.get(b, b))
+
+
+def _good(key, r):
+    """(text, ev) when the best price beats the fair line, else ('', None)."""
+    b = r.get("best")
+    if not b or b[3] <= 0:
+        return "", None
+    if r["fair"] < MIN_FAIR or b[3] > MAX_EV:
+        return "", None   # Dec 14 audit: +300000 longshots showed as '+287%' -- the same floor / cap the alerts use
+    if key in BOARD_ONLY and len(r["srcs"]) < 2:
+        return "", None   # two prediction markets that don't both price it: no 'better than fair' call
+    return (f" 🎯 +{b[3]:.1%}" if r.get("alerted") else f" ✅ +{b[3]:.1%}"), b[3]
+
+
+def _mv(r):
+    m = r.get("move")
+    return f" {'▲' if m > 0 else '▼'}{abs(m) * 100:.1f}" if m is not None and abs(m) >= 0.005 else ""
+
+
+def _row(key, r):
+    b = r.get("best")
+    good, _ = _good(key, r)
+    bp = f" · {_bk(b[0])} {odds_str(b[1])}{good}" if b else ""
+    return f"• {r['name']} **{pct(r['fair'])}**{_mv(r)} ({odds_str(S.american(r['fair']))}){bp}"
+
+
+def proj_wins(rows):
+    """Median wins from a win-total ladder: where P(N+ wins) crosses 50% (linear between rungs)."""
+    lad = sorted((int(re.sub(r"\D", "", r["name"]) or 0), r["fair"]) for r in rows)
+    for (a, pa), (b, pb) in zip(lad, lad[1:]):
+        if pa >= 0.5 >= pb and pa > pb:
+            return a + (b - a) * (pa - 0.5) / (pa - pb)
+    if lad and lad[0][1] < 0.5:
+        return lad[0][0] - 0.5      # under the lowest rung
+    return lad[-1][0] + 0.5 if lad else None
+
+
+def sport_lines(sport, mkts):
+    """One sport's board (owner, Dec 14 layout review): what's worth a look first, then each market, compact."""
+    lines = ["\u200b", f"# {SPORT_LABEL.get(sport, sport)} futures",
+             f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · fair chance · 7-day move · (fair odds) · best price · "
+             "✅ better than fair · 🎯 posted as a play"]
+    keyof = lambda sub: next((k for k, lab, *_ in MARKETS if sub.startswith(lab)), "")
+    good, moves = [], []
+    for sub, rows in mkts:
+        key = keyof(sub)
+        short = sub.replace(" · ", " ")
+        for r in rows:
+            g, e = _good(key, r)
+            if e is not None:
+                good.append((e, f"• {short}: {r['name']} {_bk(r['best'][0])} {odds_str(r['best'][1])} · fair {pct(r['fair'])}{g}"))
+            if key not in WIN_KEYS and key != "mmround" and r.get("move") is not None and abs(r["move"]) >= MOVE_SHOW:
+                moves.append((abs(r["move"]), f"• {short}: {r['name']} {pct(r['fair'])}{_mv(r)}"))
+    if good:
+        lines += ["", "### ✅ Better than fair today"] + [t for _, t in sorted(good, key=lambda x: -x[0])[:8]]
+    if moves:
+        lines += ["", "### 📈 Biggest moves (7 days)"] + [t for _, t in sorted(moves, key=lambda x: -x[0])[:6]]
+    wins_done = set()
+    for sub, rows in mkts:
+        key = keyof(sub)
+        if key in WIN_KEYS:   # one compact block: each team's projected wins (where its ladder crosses 50%)
+            if key in wins_done:
+                continue
+            wins_done.add(key)
+            lab = next(lab for k, lab, *_ in MARKETS if k == key)
+            proj = []
+            for sub2, rows2 in mkts:
+                if sub2.startswith(lab) and rows2:
+                    w = proj_wins(rows2)
+                    if w is not None:
+                        proj.append((w, sub2.split(" · ")[-1]))
+            if proj:
+                proj.sort(key=lambda x: -x[0])
+                lines += ["", f"### {lab} -- projected wins (Kalshi + Polymarket)"]
+                for i in range(0, len(proj), 6):
+                    lines.append(" · ".join(f"{t} **{w:.1f}**" for w, t in proj[i:i + 6]))
+            continue
+        if key == "mmround":   # one line per team across the rounds, instead of a list per round
+            if key in wins_done:
+                continue
+            wins_done.add(key)
+            lab = next(lab for k, lab, *_ in MARKETS if k == key)
+            rounds = [("Sweet 16", "S16"), ("Elite 8", "E8"), ("Final Four", "F4"), ("title game", "final")]
+            by = {}
+            for sub2, rows2 in mkts:
+                if sub2.startswith(lab):
+                    rd = sub2.split(" · ")[-1]
+                    for r in rows2:
+                        by.setdefault(r["name"], {})[rd] = r["fair"]
+            top = sorted(by, key=lambda t: -(by[t].get("Final Four") or 0))[:SHOW_PROP]
+            if top:
+                lines += ["", f"### {lab} (chance to reach)"]
+                for t in top:
+                    lines.append(f"• {t} — " + " · ".join(f"{ab} **{pct(by[t][rd])}**" for rd, ab in rounds if rd in by[t]))
+            continue
+        if key in PROP_KEYS:   # make-the-playoffs style: the contested teams, not the locks
+            show = [r for r in rows if 0.10 <= r["fair"] <= 0.90][:SHOW_PROP] or rows[:SHOW_WINNER]
+        else:
+            show = rows[:SHOW_WINNER]
+        lines += ["", f"### {sub}"] + [_row(key, r) for r in show]
+    lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]   # divider + space before the next sport
+    return lines
+
+
 DASH_V = 2       # board layout version: a change re-posts the whole board once, in order
 DASH_SPARE = 1   # blank spare messages kept under each sport's dashboard, so it can grow without a new post
 
@@ -650,52 +764,7 @@ def dashboards(board, st):
         ids = {}
     all_chunks = {}
     for sport, mkts in board.items():
-        lines = ["\u200b", f"# {SPORT_LABEL.get(sport, sport)} futures",
-                 f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · fair chance · 7-day move · fair odds · best price · "
-                 "✅ better than fair (under the 5% bar) · 🎯 posted as a play"]
-        wins_done = set()
-        for sub, rows in mkts:
-            key = next((k for k, lab, *_ in MARKETS if sub.startswith(lab)), "")
-            if key in WIN_KEYS:   # one line per team: the rungs still in doubt
-                if key in wins_done:
-                    continue
-                wins_done.add(key)
-                lab = next(lab for k, lab, *_ in MARKETS if k == key)
-                lines += ["", f"### {lab} (Kalshi + Polymarket)"]
-                for sub2, rows2 in mkts:
-                    if not sub2.startswith(lab):
-                        continue
-                    live = sorted([r for r in rows2 if 0.10 <= r["fair"] <= 0.90],
-                                  key=lambda r: int(re.sub(r"\D", "", r["name"]) or 0))
-                    if live:
-                        bits = []
-                        for r in live[:4]:
-                            b = r.get("best")
-                            ok = b and 0.005 <= b[3] <= MAX_EV and len(r["srcs"]) >= 2
-                            bits.append(f"{r['name'].replace(' wins', '')} **{pct(r['fair'])}**"
-                                        + (f" ✅ {S.BOOK_NAMES.get(b[0], b[0])} +{b[3]:.1%}" if ok else ""))
-                        lines.append(f"• {sub2.split(' · ')[-1]} — " + " · ".join(bits))
-                continue
-            if key in PROP_KEYS:   # make-the-playoffs style: the contested teams, not the locks
-                show = [r for r in rows if 0.10 <= r["fair"] <= 0.90][:14] or rows[:8]
-            else:
-                show = rows[:8]
-            lines.append("")
-            lines.append(f"### {sub}")
-            for r in show:
-                mv = ""
-                if r.get("move") is not None and abs(r["move"]) >= 0.005:
-                    mv = f" ({'▲' if r['move'] > 0 else '▼'}{abs(r['move']) * 100:.1f})"
-                b = r.get("best")
-                good = ""
-                if key in BOARD_ONLY and not (len(r["srcs"]) >= 2 and r["fair"] >= MIN_FAIR and b and b[3] <= MAX_EV):
-                    pass      # two prediction markets that don't both price it: no 'better than fair' call
-                elif b and b[3] > 0:   # best price beats the fair line: how much, and whether it's an alert
-                    good = f" 🎯 +{b[3]:.1%} play" if r.get("alerted") else f" ✅ +{b[3]:.1%}"
-                bp = f" · best {odds_str(b[1])} {S.BOOK_NAMES.get(b[0], b[0])}{good}" if b else ""
-                lines.append(f"• {r['name']} — **{pct(r['fair'])}**{mv} · fair **{odds_str(S.american(r['fair']))}**{bp}")
-        lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]   # divider + space before the next sport
-        all_chunks[sport] = dash_chunks(lines)
+        all_chunks[sport] = dash_chunks(sport_lines(sport, mkts))
     # owner (Dec 14): the board is edited in place, never added to. A sport that outgrows its messages used to get a new
     # one at the bottom (out of order, a new post). Now: each sport keeps DASH_SPARE blank spare message(s); if it still
     # outgrows them, the whole board is deleted and re-posted once, in order, with fresh spares.
