@@ -5994,6 +5994,13 @@ def selftest():
           and post_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H and post_window_h(WINDOW_FROM + timedelta(days=1, hours=12)) == HOT_WINDOW_H_WEEKEND
           and move_window_h(WINDOW_FROM - timedelta(minutes=1)) == MOVE_WINDOW_H and move_window_h(WINDOW_FROM + timedelta(hours=12)) == HOT_WINDOW_H)
     check("ProphetX 2% of winnings before Dec 9", abs(payout(100, "prophetx", "nba") - 0.98) < 1e-9)
+    import futures as _F   # Dec 14 audit: a Kalshi field where most names have no bid is never scaled UP to 100%
+    _sel = lambda b, a: dict(bid=b, ask=a, mid=(b + a) / 2, spread=a - b, vol=1, ticker="t")
+    _r1 = {r["name"]: r["fair"] for r in _F.price_market("artross", "nhl", {"A": _sel(0.87, 0.91), "B": _sel(0.02, 0.025)}, {})[0]}
+    _r2 = {r["name"]: r["fair"] for r in _F.price_market("nhlpres", "nhl", {"A": _sel(0.46, 0.47), "B": _sel(0.40, 0.41), "C": _sel(0.20, 0.21)}, {})[0]}
+    _r3 = {r["name"]: r["fair"] for r in _F.price_market("nhlpres", "nhl", {"A": _sel(0.46, 0.47), "B": _sel(0.14, 0.15)}, {})[0]}
+    check("futures: partial Kalshi field not inflated; overround still removed",
+          abs(_r1["A"] - 0.89) < 1e-6 and abs(sum(_r2.values()) - 1) < 1e-6 and abs(_r3["A"] - 0.465) < 1e-6)
     _sat = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc); _mon = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
     _g = lambda t, m: {"x": {"start": (t + timedelta(minutes=m)).isoformat()}}
     check("swap: weekend ncaab/nba 5-min gap within 45 min of tip only; soccer keeps baseline / closing line only",

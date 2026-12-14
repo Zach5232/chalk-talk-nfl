@@ -113,7 +113,7 @@ def tight(sel):
 WEIGHT = {"pinnacle": 3.0, "betfair_ex_eu": 3.0, "lowvig": 1.5}
 SHARP_BOOKS = {"pinnacle", "betfair_ex_eu"}
 KALSHI_ANCHOR = {"cfb", "mm"}
-PROP_KEYS = {"nflpo", "nfl1", "nbapo", "nhlpo", "cfp", "cfpqf", "cfpsf", "mmround", "nflwins", "nbawins"}   # many teams can hit: no 100% total           # no sharp book prices these on the Odds API: Kalshi anchors the fair line
+PROP_KEYS = {"nflpo", "nbapo", "nhlpo", "cfp", "cfpqf", "cfpsf", "mmround", "nflwins", "nbawins"}   # many teams can hit: no 100% total           # no sharp book prices these on the Odds API: Kalshi anchors the fair line
 BAR, BAR_LONG, LONG_P = 0.05, 0.08, 0.03
 MIN_FAIR = 0.03            # no alerts on picks under a 3% fair chance -- longshot prices are where the noise lives
 MAX_EV = 0.25              # an 'edge' above this on a future is a pricing mistake, not value
@@ -276,8 +276,9 @@ def price_market(key, sport, sels, books, poly=None):
     ksum = sum(kal_mid.values())
     winner = key not in PROP_KEYS
     for n, m in kal_mid.items():
-        if winner and ksum > 0:
-            m = m / ksum   # a winner field must add to 100%
+        if winner and ksum > 1:
+            m = m / ksum   # take out Kalshi's overround -- never scale UP (Dec 14 audit: when most of a field has no bid,
+            # the few quoted names add to well under 100%, and scaling them up put McDavid's Art Ross at 97.8% vs Kalshi's 89%)
         wk = 2.0 if (sels[n].get("spread") or 1) <= 0.06 else 1.0
         if key in BOARD_ONLY and not tight(sels[n]):
             continue
@@ -304,6 +305,8 @@ def price_market(key, sport, sels, books, poly=None):
         rows.append(dict(name=n, fair=fair, srcs={bk for _, _, bk in xs}))
     if winner and key not in BOARD_ONLY:   # board-only fields drop loose quotes: rescaling what's left inflates it
         tot = sum(r["fair"] for r in rows) or 1
+        if not books:
+            tot = max(tot, 1.0)   # Kalshi-only field (divisions, Presidents' Trophy...): same rule, down only
         for r in rows:
             r["fair"] /= tot
     anchored = any(bk in SHARP_BOOKS for b in [books] for bk in b) or key in KALSHI_ANCHOR
