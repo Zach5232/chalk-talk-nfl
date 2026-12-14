@@ -175,7 +175,7 @@ REPOST_CENTS = 10          # alert the same play again only if the price improve
 BANKROLL = float(os.environ.get("SCAN_BANKROLL", "2000"))
 EXPOSURE_CAP = float(os.environ.get("SCAN_EXPOSURE", "0"))   # 0 = off. If set (e.g. 0.5): over that share pending, only 5%+ EV posts
 EXPOSURE_OVERRIDE_EV = 0.05
-KELLY = 1 / 8
+KELLY = 1 / 4   # owner (Dec 14): raised from 1/8 after 172 bets at +2.8% avg CLV (Juice Reel); test tier stays $5
 MAX_STAKE = 0.02
 
 
