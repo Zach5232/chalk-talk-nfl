@@ -3761,7 +3761,7 @@ def _taken_note(kind, text, o, p, g=None):
 
 
 ALT_PILOT_FROM = datetime(2026, 12, 12, 5, 0, tzinfo=timezone.utc)   # owner (Dec 12): 1-week pilot
-ALT_PILOT_TO = ALT_PILOT_FROM + timedelta(days=7)
+ALT_PILOT_TO = datetime(2026, 12, 14, 22, 50, tzinfo=timezone.utc)   # owner (Dec 14): paused early after a bad Bally alert (was 7 days); logged only
 ALT_PILOT_MIN_P = 0.30
 
 
