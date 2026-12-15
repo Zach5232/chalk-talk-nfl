@@ -18,6 +18,8 @@ bet is kept with its own price and book. Board: one pinned message per sport, ed
 chance, its 7-day move, and the best price. Daily snapshots in Firestore (scan_futures) build the movement history.
 Counts only in the public log.
 """
+import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -463,6 +465,7 @@ def run(force=False):
     board = {}       # sport -> list of (market label, rows)
     alerts = 0
     seen = {p["_id"]: p for p in S.fs_recent("scan_plays", "start", now.isoformat()) if p.get("kind") == "future"}
+    priced = {}      # (market key, event ticker) -> (rows, Kalshi sels): for the owner's own futures list
     for key, label, sport, series, okey in MARKETS:
         try:
             evs = kalshi_events(series) if series else {}
@@ -490,6 +493,7 @@ def run(force=False):
                 r["move"] = (r["fair"] - wk[r["name"]]) if r["name"] in wk else None
                 r["best"] = best_offer(r, sport if sport != "golf" else "nfl")
             board.setdefault(sport, []).append((sub, rows))
+            priced[(key, et)] = (rows, ev["sels"])
             if anchored and not S.is_paper():   # silent day: snapshots + archive only
                 alerts += alert_market(key, sub, sport, et, ev, rows, seen, now)
         # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
@@ -497,7 +501,7 @@ def run(force=False):
         S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
                                        poly=polys, fair=fairs), now)
     if not S.is_paper():
-        dashboards(board, st)
+        dashboards(board, st, my_futures_lines(priced, now))
     S.fs_set("scan_state/futures", dict(st, day=today, at=now.isoformat()))
     S.log(f"futures: {sum(len(v) for v in board.values())} markets, {alerts} alert(s)/update(s), {credits} credits")
 
@@ -734,6 +738,60 @@ def sport_lines(sport, mkts):
     return lines
 
 
+MY_FUTURES_FILE = os.environ.get("SCAN_MY_FUTURES", "state/my_futures.json")   # private repo, branch scanner-fixes
+
+
+def my_futures_lines(priced, now):
+    """The owner's own futures (owner, Dec 15: bets placed outside the alerts), valued at today's fair line.
+    my_futures.json: [{"market": key, "pick": Kalshi name, "book": "kalshi", "cost": $, "pays": $ if it wins,
+    "placed": "YYYY-MM-DD"}]. Lives only in the private repo; the log gets counts only."""
+    try:
+        bets = json.load(open(MY_FUTURES_FILE)) if os.path.exists(MY_FUTURES_FILE) else []
+    except Exception as e:  # noqa: BLE001
+        S.log(f"my futures: unreadable ({type(e).__name__})")
+        return []
+    if not bets:
+        return []
+    labels = {k: lab for k, lab, *_ in MARKETS}
+    lines = ["\u200b", "# 📒 My futures",
+             f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · what each bet is worth at today's fair chance · "
+             "cash-out = sell now at Kalshi's bid, after its fee"]
+    tot_cost = tot_hold = tot_cash = 0.0
+    found = 0
+    for b in bets:
+        cost, pays = float(b.get("cost") or 0), float(b.get("pays") or 0)
+        hit = None
+        for (key, et), (rows, sels) in priced.items():
+            if key != b.get("market") or (b.get("event") and b["event"] != et):
+                continue
+            n = match(b.get("pick", ""), [r["name"] for r in rows] + list(sels))
+            if n:
+                hit = (key, next((r for r in rows if r["name"] == n), None), sels.get(n))
+                break
+        lab = labels.get(b.get("market"), b.get("market"))
+        head = f"• **{b.get('pick')}** · {lab} -- paid ${cost:,.2f} to win ${pays:,.2f} ({pct(cost / pays) if pays else '?'})"
+        if not hit or (not hit[1] and not hit[2]):
+            lines.append(head + " · not priced today")
+            continue
+        found += 1
+        key, r, ks = hit
+        fair = r["fair"] if r else (ks.get("mid") or ks.get("bid") or 0)
+        hold = fair * pays
+        bid = (ks or {}).get("bid") or 0
+        cash = max(pays * (bid - 0.07 * bid * (1 - bid)), 0) if bid else 0.0
+        tot_cost, tot_hold, tot_cash = tot_cost + cost, tot_hold + hold, tot_cash + cash
+        mv = f" {'▲' if r and (r.get('move') or 0) > 0 else '▼'}{abs(r['move']) * 100:.1f}" if r and r.get("move") and abs(r["move"]) >= 0.005 else ""
+        lines.append(head)
+        lines.append(f"  fair now **{pct(fair)}**{mv} → worth **${hold:,.2f}** ({hold / cost - 1:+.0%} vs cost)"
+                     + (f" · cash-out ~${cash:,.2f} (bid {bid * 100:.1f}¢)" if bid else " · no Kalshi bid to sell into"))
+    if found:
+        lines += ["", f"**Total:** paid ${tot_cost:,.2f} · worth ${tot_hold:,.2f} at fair · cash-out ~${tot_cash:,.2f}. "
+                      "Hold unless a cash-out beats the 'worth' number."]
+    lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]
+    S.log(f"my futures: {len(bets)} bet(s), {found} priced")
+    return lines
+
+
 DASH_V = 2       # board layout version: a change re-posts the whole board once, in order
 DASH_SPARE = 1   # blank spare messages kept under each sport's dashboard, so it can grow without a new post
 
@@ -750,7 +808,7 @@ def dash_chunks(lines, size=1900):
     return chunks
 
 
-def dashboards(board, st):
+def dashboards(board, st, mine=None):
     """One pinned message per sport (edited daily): top of each market, fair chance, 7-day move, best price."""
     bch = board_thread(st) if not S.DRY else None
     ids = dict(st.get("dash") or {})
@@ -763,6 +821,8 @@ def dashboards(board, st):
                     pass
         ids = {}
     all_chunks = {}
+    if mine:
+        all_chunks["_mine"] = dash_chunks(mine)   # the owner's own futures first (edited in place like the rest)
     for sport, mkts in board.items():
         all_chunks[sport] = dash_chunks(sport_lines(sport, mkts))
     # owner (Dec 14): the board is edited in place, never added to. A sport that outgrows its messages used to get a new

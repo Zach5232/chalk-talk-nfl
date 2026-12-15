@@ -55,6 +55,7 @@ jobs:
           fi
           if git clone -q --depth 1 --branch scanner-fixes --single-branch "$URL" /tmp/sf 2>/dev/null; then
             mkdir -p state && cp /tmp/sf/fixes.json state/ 2>/dev/null && echo "bet record fixes loaded" || true
+            cp /tmp/sf/my_futures.json state/ 2>/dev/null && echo "my futures loaded" || true
           fi
       - name: Reports read the private archive instead of the database (only the days they need)
         if: ${{ env.ARCHIVE_TOKEN != '' && contains(fromJSON('["paperreport","gradenow","movesreport","variants","calib"]'), inputs.mode) }}
