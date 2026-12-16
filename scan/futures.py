@@ -627,7 +627,7 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
 
 SHORT_BOOK = {"fanduel": "FD", "betmgm": "MGM", "williamhill_us": "Caesars", "betonlineag": "BetOnline", "espnbet": "ESPN",
               "betrivers": "BetRivers", "ballybet": "Bally", "kalshi": "Kalshi", "polymarket": "Poly", "novig": "Novig",
-              "prophetx": "PX", "fanatics": "Fanatics", "hardrockbet": "HardRock", "fliff": "Fliff", "bet365": "bet365"}
+              "prophetx": "PX", "fanatics": "Fanatics", "hardrockbet": "HardRock", "fliff": "Fliff", "bet365": "bet365", "thescore": "theScore"}
 SHOW_WINNER, SHOW_PROP = 6, 10   # rows per market on the board (owner, Dec 14: shorter board)
 MOVE_SHOW = 0.03                 # 'biggest moves' list: 3+ points in 7 days
 
@@ -755,7 +755,7 @@ def my_futures_lines(priced, now):
     labels = {k: lab for k, lab, *_ in MARKETS}
     lines = ["\u200b", "# 📒 My futures",
              f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · what each bet is worth at today's fair chance · "
-             "cash-out = sell now at Kalshi's bid, after its fee"]
+             "cash-out (Kalshi bets) = sell now at Kalshi's bid, after its fee"]
     tot_cost = tot_hold = tot_cash = 0.0
     found = 0
     for b in bets:
@@ -769,7 +769,9 @@ def my_futures_lines(priced, now):
                 hit = (key, next((r for r in rows if r["name"] == n), None), sels.get(n))
                 break
         lab = labels.get(b.get("market"), b.get("market"))
-        head = f"• **{b.get('pick')}** · {lab} -- paid ${cost:,.2f} to win ${pays:,.2f} ({pct(cost / pays) if pays else '?'})"
+        book = (b.get("book") or "kalshi").lower()
+        head = (f"• **{b.get('pick')}** · {lab} · {SHORT_BOOK.get(book, book)} -- paid ${cost:,.2f} to win ${pays:,.2f}"
+                f" ({pct(cost / pays) if pays else '?'})")
         if not hit or (not hit[1] and not hit[2]):
             lines.append(head + " · not priced today")
             continue
@@ -777,15 +779,17 @@ def my_futures_lines(priced, now):
         key, r, ks = hit
         fair = r["fair"] if r else (ks.get("mid") or ks.get("bid") or 0)
         hold = fair * pays
-        bid = (ks or {}).get("bid") or 0
+        # cash-out only for Kalshi positions: a sportsbook ticket can't be sold into Kalshi's bid
+        bid = ((ks or {}).get("bid") or 0) if book == "kalshi" else 0
         cash = max(pays * (bid - 0.07 * bid * (1 - bid)), 0) if bid else 0.0
         tot_cost, tot_hold, tot_cash = tot_cost + cost, tot_hold + hold, tot_cash + cash
         mv = f" {'▲' if r and (r.get('move') or 0) > 0 else '▼'}{abs(r['move']) * 100:.1f}" if r and r.get("move") and abs(r["move"]) >= 0.005 else ""
         lines.append(head)
         lines.append(f"  fair now **{pct(fair)}**{mv} → worth **${hold:,.2f}** ({hold / cost - 1:+.0%} vs cost)"
-                     + (f" · cash-out ~${cash:,.2f} (bid {bid * 100:.1f}¢)" if bid else " · no Kalshi bid to sell into"))
+                     + (f" · cash-out ~${cash:,.2f} (bid {bid * 100:.1f}¢)" if bid
+                        else " · no Kalshi bid to sell into" if book == "kalshi" else ""))
     if found:
-        lines += ["", f"**Total:** paid ${tot_cost:,.2f} · worth ${tot_hold:,.2f} at fair · cash-out ~${tot_cash:,.2f}. "
+        lines += ["", f"**Total:** paid ${tot_cost:,.2f} · worth ${tot_hold:,.2f} at fair · Kalshi cash-out ~${tot_cash:,.2f}. "
                       "Hold unless a cash-out beats the 'worth' number."]
     lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]
     S.log(f"my futures: {len(bets)} bet(s), {found} priced")
