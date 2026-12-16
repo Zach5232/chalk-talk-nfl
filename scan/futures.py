@@ -18,6 +18,7 @@ bet is kept with its own price and book. Board: one pinned message per sport, ed
 chance, its 7-day move, and the best price. Daily snapshots in Firestore (scan_futures) build the movement history.
 Counts only in the public log.
 """
+import glob
 import json
 import os
 import re
@@ -223,7 +224,7 @@ REUSE_DIR = S.os.environ.get("FUT_REUSE_DIR")   # 'board' re-run (owner, Dec 16)
 
 def reused_books(key):
     """{book: {name: odds}} from today's archived 9 AM pull of this market -- no Odds API call."""
-    import glob, gzip
+    import gzip
     fs = sorted(glob.glob(os.path.join(REUSE_DIR, datetime.now(timezone.utc).strftime("%Y-%m-%d"), f"futures_{key}_*.jsonl.gz")))
     if not fs:
         return {}
@@ -474,6 +475,8 @@ def run(force=False):
     st = S.fs_get("scan_state/futures") or {}
     if st.get("day") == today and not force:
         return S.log("futures: already ran today")
+    if REUSE_DIR and not glob.glob(os.path.join(REUSE_DIR, now.strftime("%Y-%m-%d"), "futures_*")):
+        return S.log("futures: board redraw skipped -- no archived prices for today yet")   # don't mark the day done
     credits = 0
     board = {}       # sport -> list of (market label, rows)
     alerts = 0
