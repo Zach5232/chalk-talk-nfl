@@ -465,7 +465,8 @@ def run(force=False):
     board = {}       # sport -> list of (market label, rows)
     alerts = 0
     seen = {p["_id"]: p for p in S.fs_recent("scan_plays", "start", now.isoformat()) if p.get("kind") == "future"}
-    priced = {}      # (market key, event ticker) -> (rows, Kalshi sels): for the owner's own futures list
+    bets = load_my_futures()   # owner (Dec 16): his own bets shown under the team on the board, not a separate post
+    matched = set()
     for key, label, sport, series, okey in MARKETS:
         try:
             evs = kalshi_events(series) if series else {}
@@ -492,8 +493,8 @@ def run(force=False):
             for r in rows:
                 r["move"] = (r["fair"] - wk[r["name"]]) if r["name"] in wk else None
                 r["best"] = best_offer(r, sport if sport != "golf" else "nfl")
+            attach_my_bets(key, et, rows, ev["sels"], bets, matched)
             board.setdefault(sport, []).append((sub, rows))
-            priced[(key, et)] = (rows, ev["sels"])
             if anchored and not S.is_paper():   # silent day: snapshots + archive only
                 alerts += alert_market(key, sub, sport, et, ev, rows, seen, now)
         # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
@@ -501,7 +502,8 @@ def run(force=False):
         S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
                                        poly=polys, fair=fairs), now)
     if not S.is_paper():
-        dashboards(board, st, my_futures_lines(priced, now))
+        S.log(f"my futures: {len(bets)} bet(s), {len(matched)} on the board")
+        dashboards(board, st, unmatched=[b for i, b in enumerate(bets) if i not in matched])
     S.fs_set("scan_state/futures", dict(st, day=today, at=now.isoformat()))
     S.log(f"futures: {sum(len(v) for v in board.values())} markets, {alerts} alert(s)/update(s), {credits} credits")
 
@@ -532,6 +534,8 @@ def alert_market(key, sub, sport, et, ev, rows, seen, now):
             continue   # Kalshi is the fair line here: can't be value against itself
         pid = re.sub(r"[^A-Za-z0-9_.+-]", "_", f"fut_{key}_{et}_{r['name']}")
         live.add(pid)
+        if r.get("mine"):
+            continue   # owner (Dec 16): already bet it -- no play, no 🎯
         r["alerted"] = True
         old = seen.get(pid)
         if old and e < (old.get("ev") or 0) + BETTER_EV:
@@ -639,8 +643,8 @@ def _bk(b):
 def _good(key, r):
     """(text, ev) when the best price beats the fair line, else ('', None)."""
     b = r.get("best")
-    if not b or b[3] <= 0:
-        return "", None
+    if not b or b[3] <= 0 or r.get("mine"):
+        return "", None   # already bet (owner, Dec 16): no ✅ / 🎯, so it isn't taken twice
     if r["fair"] < MIN_FAIR or b[3] > MAX_EV:
         return "", None   # Dec 14 audit: +300000 longshots showed as '+287%' -- the same floor / cap the alerts use
     if key in BOARD_ONLY and len(r["srcs"]) < 2:
@@ -657,7 +661,20 @@ def _row(key, r):
     b = r.get("best")
     good, _ = _good(key, r)
     bp = f" · {_bk(b[0])} {odds_str(b[1])}{good}" if b else ""
-    return f"• {r['name']} **{pct(r['fair'])}**{_mv(r)} ({odds_str(S.american(r['fair']))}){bp}"
+    return f"• {r['name']} **{pct(r['fair'])}**{_mv(r)} ({odds_str(S.american(r['fair']))}){bp}" + \
+        "".join("\n  " + _ticket(r, b) for b in r.get("mine") or [])
+
+
+def _ticket(r, b):
+    """One of the owner's bets on this team, valued at today's fair chance (Kalshi ones also at Kalshi's bid)."""
+    cost, pays = float(b.get("cost") or 0), float(b.get("pays") or 0)
+    hold = r["fair"] * pays
+    book = (b.get("book") or "kalshi").lower()
+    t = f"🎟️ {_bk(book)} ${cost:,.2f} → ${pays:,.2f} · worth ${hold:,.2f} ({hold / cost - 1:+.0%})" if cost else "🎟️ bet"
+    bid = (b.get("_bid") or 0) if book == "kalshi" else 0
+    if bid:
+        t += f" · cash-out ${max(pays * (bid - 0.07 * bid * (1 - bid)), 0):,.2f}"
+    return t
 
 
 def proj_wins(rows):
@@ -671,11 +688,17 @@ def proj_wins(rows):
     return lad[-1][0] + 0.5 if lad else None
 
 
-def sport_lines(sport, mkts):
+def sport_lines(sport, mkts, unmatched=()):
     """One sport's board (owner, Dec 14 layout review): what's worth a look first, then each market, compact."""
     lines = ["\u200b", f"# {SPORT_LABEL.get(sport, sport)} futures",
              f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · fair chance · 7-day move · (fair odds) · best price · "
-             "✅ better than fair · 🎯 posted as a play"]
+             "✅ better than fair · 🎯 posted as a play · 🎟️ your bet"]
+    mine = [(r, b) for _, rows in mkts for r in rows for b in r.get("mine") or []]
+    if mine:
+        cost = sum(float(b.get("cost") or 0) for _, b in mine)
+        worth = sum(r["fair"] * float(b.get("pays") or 0) for r, b in mine)
+        lines.append(f"🎟️ **Your {len(mine)} bet(s):** paid ${cost:,.2f} · worth ${worth:,.2f} at fair ({worth / cost - 1:+.0%})"
+                     if cost else f"🎟️ **Your {len(mine)} bet(s)**")
     keyof = lambda sub: next((k for k, lab, *_ in MARKETS if sub.startswith(lab)), "")
     good, moves = [], []
     for sub, rows in mkts:
@@ -733,7 +756,11 @@ def sport_lines(sport, mkts):
             show = [r for r in rows if 0.10 <= r["fair"] <= 0.90][:SHOW_PROP] or rows[:SHOW_WINNER]
         else:
             show = rows[:SHOW_WINNER]
+        show = show + [r for r in rows if r.get("mine") and r not in show]   # held teams always listed (owner, Dec 16)
+        show.sort(key=lambda r: -r["fair"])
         lines += ["", f"### {sub}"] + [_row(key, r) for r in show]
+    if unmatched:
+        lines += ["", "🎟️ not priced today: " + " · ".join(f"{b.get('pick')} ({b.get('market')})" for b in unmatched)]
     lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]   # divider + space before the next sport
     return lines
 
@@ -741,62 +768,31 @@ def sport_lines(sport, mkts):
 MY_FUTURES_FILE = os.environ.get("SCAN_MY_FUTURES", "state/my_futures.json")   # private repo, branch scanner-fixes
 
 
-def my_futures_lines(priced, now):
-    """The owner's own futures (owner, Dec 15: bets placed outside the alerts), valued at today's fair line.
-    my_futures.json: [{"market": key, "pick": Kalshi name, "book": "kalshi", "cost": $, "pays": $ if it wins,
-    "placed": "YYYY-MM-DD"}]. Lives only in the private repo; the log gets counts only."""
+def load_my_futures():
+    """my_futures.json (private repo only): [{"market": key, "pick": name, "book": key, "cost": $, "pays": $ if it wins,
+    "placed": "YYYY-MM-DD", "event": optional Kalshi event}]. The public log gets counts only."""
     try:
-        bets = json.load(open(MY_FUTURES_FILE)) if os.path.exists(MY_FUTURES_FILE) else []
+        return json.load(open(MY_FUTURES_FILE)) if os.path.exists(MY_FUTURES_FILE) else []
     except Exception as e:  # noqa: BLE001
         S.log(f"my futures: unreadable ({type(e).__name__})")
         return []
-    if not bets:
-        return []
-    labels = {k: lab for k, lab, *_ in MARKETS}
-    lines = ["\u200b", "# 📒 My futures",
-             f"-# {datetime.now(S.ET).strftime('%a %b %-d')} · what each bet is worth at today's fair chance · "
-             "cash-out (Kalshi bets) = sell now at Kalshi's bid, after its fee"]
-    tot_cost = tot_hold = tot_cash = 0.0
-    found = 0
-    for b in bets:
-        cost, pays = float(b.get("cost") or 0), float(b.get("pays") or 0)
-        hit = None
-        for (key, et), (rows, sels) in priced.items():
-            if key != b.get("market") or (b.get("event") and b["event"] != et):
-                continue
-            n = match(b.get("pick", ""), [r["name"] for r in rows] + list(sels))
-            if n:
-                hit = (key, next((r for r in rows if r["name"] == n), None), sels.get(n))
-                break
-        lab = labels.get(b.get("market"), b.get("market"))
-        book = (b.get("book") or "kalshi").lower()
-        head = (f"• **{b.get('pick')}** · {lab} · {SHORT_BOOK.get(book, book)} -- paid ${cost:,.2f} to win ${pays:,.2f}"
-                f" ({pct(cost / pays) if pays else '?'})")
-        if not hit or (not hit[1] and not hit[2]):
-            lines.append(head + " · not priced today")
+
+
+def attach_my_bets(key, et, rows, sels, bets, matched):
+    """Hang each of the owner's bets on its team's row (r['mine']); `matched` collects the bet indexes placed."""
+    names = [r["name"] for r in rows]
+    for i, b in enumerate(bets):
+        if i in matched or b.get("market") != key or (b.get("event") and b["event"] != et):
             continue
-        found += 1
-        key, r, ks = hit
-        fair = r["fair"] if r else (ks.get("mid") or ks.get("bid") or 0)
-        hold = fair * pays
-        # cash-out only for Kalshi positions: a sportsbook ticket can't be sold into Kalshi's bid
-        bid = ((ks or {}).get("bid") or 0) if book == "kalshi" else 0
-        cash = max(pays * (bid - 0.07 * bid * (1 - bid)), 0) if bid else 0.0
-        tot_cost, tot_hold, tot_cash = tot_cost + cost, tot_hold + hold, tot_cash + cash
-        mv = f" {'▲' if r and (r.get('move') or 0) > 0 else '▼'}{abs(r['move']) * 100:.1f}" if r and r.get("move") and abs(r["move"]) >= 0.005 else ""
-        lines.append(head)
-        lines.append(f"  fair now **{pct(fair)}**{mv} → worth **${hold:,.2f}** ({hold / cost - 1:+.0%} vs cost)"
-                     + (f" · cash-out ~${cash:,.2f} (bid {bid * 100:.1f}¢)" if bid
-                        else " · no Kalshi bid to sell into" if book == "kalshi" else ""))
-    if found:
-        lines += ["", f"**Total:** paid ${tot_cost:,.2f} · worth ${tot_hold:,.2f} at fair · Kalshi cash-out ~${tot_cash:,.2f}. "
-                      "Hold unless a cash-out beats the 'worth' number."]
-    lines += ["", "━━━━━━━━━━━━━━━━━━━━", "\u200b"]
-    S.log(f"my futures: {len(bets)} bet(s), {found} priced")
-    return lines
+        n = match(b.get("pick", ""), names)
+        r = next((x for x in rows if x["name"] == n), None) if n else None
+        if r is None:
+            continue
+        matched.add(i)
+        r.setdefault("mine", []).append(dict(b, _bid=(sels.get(n) or {}).get("bid") or 0))
 
 
-DASH_V = 2       # board layout version: a change re-posts the whole board once, in order
+DASH_V = 3       # board layout version: a change re-posts the whole board once, in order
 DASH_SPARE = 1   # blank spare messages kept under each sport's dashboard, so it can grow without a new post
 
 
@@ -812,7 +808,7 @@ def dash_chunks(lines, size=1900):
     return chunks
 
 
-def dashboards(board, st, mine=None):
+def dashboards(board, st, unmatched=()):
     """One pinned message per sport (edited daily): top of each market, fair chance, 7-day move, best price."""
     bch = board_thread(st) if not S.DRY else None
     ids = dict(st.get("dash") or {})
@@ -825,10 +821,9 @@ def dashboards(board, st, mine=None):
                     pass
         ids = {}
     all_chunks = {}
-    if mine:
-        all_chunks["_mine"] = dash_chunks(mine)   # the owner's own futures first (edited in place like the rest)
+    sport_of = {k: sp for k, _, sp, *_ in MARKETS}
     for sport, mkts in board.items():
-        all_chunks[sport] = dash_chunks(sport_lines(sport, mkts))
+        all_chunks[sport] = dash_chunks(sport_lines(sport, mkts, [b for b in unmatched if sport_of.get(b.get("market")) == sport]))
     # owner (Dec 14): the board is edited in place, never added to. A sport that outgrows its messages used to get a new
     # one at the bottom (out of order, a new post). Now: each sport keeps DASH_SPARE blank spare message(s); if it still
     # outgrows them, the whole board is deleted and re-posted once, in order, with fresh spares.
