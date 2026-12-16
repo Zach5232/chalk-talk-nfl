@@ -6545,6 +6545,11 @@ def main():
         import futures
         if os.environ.get("SCAN_SPORTS") == "clean":
             return futures.cleanup()
+        if os.environ.get("SCAN_SPORTS") == "board":   # redraw the board from today's archived prices: 0 credits, no alerts
+            os.environ["FUT_REUSE_DIR"] = "oa"
+            import importlib
+            importlib.reload(futures)
+            return futures.run(force=True)
         return futures.run(force=(os.environ.get("SCAN_SPORTS") == "force"))
     if a.mode == "pullprobe":   # why a pull came back empty: events and which books are on them (counts only)
         key = os.environ.get("ODDS_API_KEY")

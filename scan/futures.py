@@ -218,6 +218,19 @@ def poly_for(key, evs):
     return {}
 
 
+REUSE_DIR = S.os.environ.get("FUT_REUSE_DIR")   # 'board' re-run (owner, Dec 16): today's archived book prices, 0 credits
+
+
+def reused_books(key):
+    """{book: {name: odds}} from today's archived 9 AM pull of this market -- no Odds API call."""
+    import glob, gzip
+    fs = sorted(glob.glob(os.path.join(REUSE_DIR, datetime.now(timezone.utc).strftime("%Y-%m-%d"), f"futures_{key}_*.jsonl.gz")))
+    if not fs:
+        return {}
+    *_, last = gzip.open(fs[-1], "rt").read().splitlines()
+    return json.loads(last)["data"].get("books") or {}
+
+
 def odds_outright(okey):
     """{book: {name: american odds}} from the Odds API (one call, every region)."""
     key = S.os.environ.get("ODDS_API_KEY")
@@ -471,7 +484,7 @@ def run(force=False):
         try:
             evs = kalshi_events(series) if series else {}
             polys = poly_for(key, evs)
-            books, c = odds_outright(okey) if okey else ({}, 0)
+            books, c = (reused_books(key), 0) if REUSE_DIR else odds_outright(okey) if okey else ({}, 0)
             credits += c
         except Exception as e:  # noqa: BLE001 -- one market down never stops the board
             S.log(f"futures [{key}]: {type(e).__name__}: {str(e)[:80]}")
@@ -495,12 +508,13 @@ def run(force=False):
                 r["best"] = best_offer(r, sport if sport != "golf" else "nfl")
             attach_my_bets(key, et, rows, ev["sels"], bets, matched)
             board.setdefault(sport, []).append((sub, rows))
-            if anchored and not S.is_paper():   # silent day: snapshots + archive only
+            if anchored and not S.is_paper() and not REUSE_DIR:   # silent day / board re-run: no alerts
                 alerts += alert_market(key, sub, sport, et, ev, rows, seen, now)
         # every book's raw prices + Kalshi + the board's blended fair line -> private archive (sim tracker compares
         # sim vs Kalshi vs Pinnacle / Circa / Betfair / all books; paid odds never go in this public repo's logs)
-        S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
-                                       poly=polys, fair=fairs), now)
+        if not REUSE_DIR:   # a board re-run re-uses the archive: don't write a second copy
+            S.archive("futures", key, dict(label=label, books=books, kalshi={et: ev["sels"] for et, ev in evs.items()},
+                                           poly=polys, fair=fairs), now)
     if not S.is_paper():
         S.log(f"my futures: {len(bets)} bet(s), {len(matched)} on the board")
         dashboards(board, st, unmatched=[b for i, b in enumerate(bets) if i not in matched])

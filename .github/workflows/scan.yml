@@ -66,6 +66,12 @@ jobs:
           git clone -q --depth 1 --filter=blob:none --sparse --branch odds-archive \
             "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git" oa
           cd oa && git sparse-checkout set $DIRS && echo "archive days: $(ls -d 2* 2>/dev/null | wc -l)"
+      - name: Board redraw reads today's archived book prices (futures, sports=board -- no Odds API credits)
+        if: ${{ env.ARCHIVE_TOKEN != '' && inputs.mode == 'futures' && inputs.sports == 'board' }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse --branch odds-archive \
+            "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git" oa
+          cd oa && git sparse-checkout set "$(date -u +%Y-%m-%d)" && echo "archive futures files: $(ls $(date -u +%Y-%m-%d)/futures_* | wc -l)"
       - name: Run
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
