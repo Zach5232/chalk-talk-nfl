@@ -769,11 +769,14 @@ def sport_lines(sport, mkts, unmatched=()):
                 for t in top:
                     lines.append(f"• {t} — " + " · ".join(f"{ab} **{pct(by[t][rd])}**" for rd, ab in rounds if rd in by[t]))
             continue
+        # owner (Dec 17): teams he holds don't use up the list -- it still shows SHOW_WINNER / SHOW_PROP teams he
+        # could bet, plus every one he holds, plus any other ✅ (better than fair) further down
+        free = [r for r in rows if not r.get("mine")]
         if key in PROP_KEYS:   # make-the-playoffs style: the contested teams, not the locks
-            show = [r for r in rows if 0.10 <= r["fair"] <= 0.90][:SHOW_PROP] or rows[:SHOW_WINNER]
+            show = [r for r in free if 0.10 <= r["fair"] <= 0.90][:SHOW_PROP] or free[:SHOW_WINNER]
         else:
-            show = rows[:SHOW_WINNER]
-        show = show + [r for r in rows if r.get("mine") and r not in show]   # held teams always listed (owner, Dec 16)
+            show = free[:SHOW_WINNER]
+        show = show + [r for r in rows if r not in show and (r.get("mine") or _good(key, r)[1] is not None)]
         show.sort(key=lambda r: -r["fair"])
         lines += ["", f"### {sub}"] + [_row(key, r) for r in show]
     if unmatched:
