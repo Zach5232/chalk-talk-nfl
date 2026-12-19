@@ -1409,6 +1409,20 @@ CLOSE_RESERVE = 150   # owner (Dec 7): credits a day past the normal share, only
                       # move and exchange-price confirmations (Sun + Mon the share ran out ~6 PM and the evening went dark)
 
 
+BIG_HOT_SPORTS = {"nhl", "nba", "nfl"}   # owner (Dec 19): hockey alerts came 6-11 min before puck drop -- the day's share
+BIG_HOT_DAILY = 40                       # ran out by 5:45 PM (college games) and every hot-window pull was blocked until the
+                                         # closing line. Their hot-window pulls get their own pot once the day's share is gone
+                                         # (~10-20 pulls; college sports unchanged -- owner: their timing is OK)
+
+
+def big_hot_ok(st, now, sport, reason, cost):
+    """A blocked hot-window pull for NHL / NBA / NFL may use the big sports' own daily pot (monthly cap still applies)."""
+    if sport not in BIG_HOT_SPORTS or "hot window" not in (reason or "") or st["used"] + cost > CREDIT_CAP:
+        return False
+    today = now.astimezone(ET).strftime("%Y-%m-%d")
+    return (st.get("big") or {}).get(today, 0) + cost <= BIG_HOT_DAILY
+
+
 def can_spend(st, now, cost=3, urgent=False, reserve=False):
     """Monthly hard cap, and today's share of what's left (so one busy day can't eat the month)."""
     if st["used"] + cost > CREDIT_CAP:
@@ -1949,9 +1963,13 @@ def pull(sport, now, st, reason, markets=None):
     # the reserve: closing lines may use all of it; quick re-checks and confirmations stop 50 short, so closes always fit
     reserve = CLOSE_RESERVE if "closing line" in (reason or "") else \
         CLOSE_RESERVE - 50 if any(w in (reason or "") for w in ("quick:", "to confirm")) else 0
-    if not can_spend(st, now, len(markets.split(",")) if markets else 3, urgent=urgent, reserve=reserve):
-        log(f"[{sport}] credit budget reached (month {st['used']}/{CREDIT_CAP}) -- no pull ({reason})")
-        return None, []
+    est = len(markets.split(",")) if markets else 3
+    big_pot = False
+    if not can_spend(st, now, est, urgent=urgent, reserve=reserve):
+        big_pot = big_hot_ok(st, now, sport, reason, est)
+        if not big_pot:
+            log(f"[{sport}] credit budget reached (month {st['used']}/{CREDIT_CAP}) -- no pull ({reason})")
+            return None, []
     params = dict(apiKey=key, bookmakers=",".join(books_for(sport)), markets=markets or SPORTS[sport].get("markets", "h2h,spreads,totals"),
                   oddsFormat="american", includeLinks="true",
                   commenceTimeFrom=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1974,6 +1992,11 @@ def pull(sport, now, st, reason, markets=None):
             e["_okey"] = ok
         events += evs
     charge(st, now, cost)
+    if big_pot:   # paid from the big sports' own pot (still counted in the day's total above)
+        today = now.astimezone(ET).strftime("%Y-%m-%d")
+        st["big"] = {today: (st.get("big") or {}).get(today, 0) + cost}
+        fs_set("scan_state/credits", st)
+        log(f"[{sport}] hot-window pull paid from the big-sports pot ({st['big'][today]}/{BIG_HOT_DAILY} today)")
     link_probe(sport, events)
     record_links(events)
     games, plays, for_tally = {}, [], []
@@ -5966,6 +5989,13 @@ def grade_result(p, hs, as_):
 
 
 # ---------------- health checks ----------------
+def _big_hot_test():
+    now = datetime(2026, 12, 18, 23, 0, tzinfo=timezone.utc)
+    st = {"used": 16700, "days": {"2026-12-18": 400}, "big": {"2026-12-18": 30}}
+    return (big_hot_ok(st, now, "nhl", "hot window (3 game(s) within 1.5h)", 2) and not big_hot_ok(st, now, "ncaab", "hot window", 2)
+            and not big_hot_ok(st, now, "nhl", "baseline", 2) and not big_hot_ok(dict(st, big={"2026-12-18": 39}), now, "nba", "hot window", 3))
+
+
 def selftest():
     """Known answers the math must get right. Any failure stops alerts (returns the list of failures)."""
     bad = []
@@ -5973,6 +6003,7 @@ def selftest():
     def check(name, ok):
         if not ok:
             bad.append(name)
+    check("big sports' hot-window pot (NHL/NBA/NFL only, 40/day)", _big_hot_test())
     check("devig -110/-110 = 50%", abs(devig(prob(-110), prob(-110)) - 0.5) < 1e-6)
     check("devig sums to 1", abs(devig(prob(-150), prob(130)) + devig(prob(130), prob(-150)) - 1) < 1e-6)
     check("power devig shades the longshot", devig(prob(950), prob(-1450)) < prob(950) / (prob(950) + prob(-1450)))
