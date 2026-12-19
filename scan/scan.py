@@ -1415,9 +1415,23 @@ BIG_HOT_DAILY = 55                       # ran out by 5:45 PM (college games) an
                                          # (~10-20 pulls; college sports unchanged -- owner: their timing is OK)
 
 
+CFP_KICKOFFS = [datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc), datetime(2026, 12, 19, 20, 30, tzinfo=timezone.utc),
+                datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc), datetime(2026, 12, 31, 0, 30, tzinfo=timezone.utc),
+                datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc), datetime(2027, 1, 1, 21, 0, tzinfo=timezone.utc),
+                datetime(2027, 1, 2, 1, 0, tzinfo=timezone.utc)]   # owner (Dec 19): CFB uses the pot for playoff games only
+                # (first round Dec 19, quarterfinals Dec 30 / Jan 1 -- ESPN schedule); add semis / final when set
+
+
+def cfp_window(now):
+    """True within 2.5 h before a playoff kickoff (the regular bowls stay on the day's normal share)."""
+    return any(timedelta(minutes=-5) <= k - now <= timedelta(hours=2.5) for k in CFP_KICKOFFS)
+
+
 def big_hot_ok(st, now, sport, reason, cost):
     """A blocked hot-window pull for NHL / NBA / NFL / CFB may use the big sports' own daily pot (monthly cap still applies)."""
     if sport not in BIG_HOT_SPORTS or "hot window" not in (reason or "") or st["used"] + cost > CREDIT_CAP:
+        return False
+    if sport == "ncaaf" and not cfp_window(now):
         return False
     today = now.astimezone(ET).strftime("%Y-%m-%d")
     return (st.get("big") or {}).get(today, 0) + cost <= BIG_HOT_DAILY
@@ -5993,7 +6007,9 @@ def _big_hot_test():
     now = datetime(2026, 12, 18, 23, 0, tzinfo=timezone.utc)
     st = {"used": 16700, "days": {"2026-12-18": 400}, "big": {"2026-12-18": 30}}
     return (big_hot_ok(st, now, "nhl", "hot window (3 game(s) within 1.5h)", 2) and not big_hot_ok(st, now, "ncaab", "hot window", 2)
-            and not big_hot_ok(st, now, "nhl", "baseline", 2) and big_hot_ok(st, now, "ncaaf", "hot window", 3) and not big_hot_ok(dict(st, big={"2026-12-18": 54}), now, "nba", "hot window", 3))
+            and not big_hot_ok(st, now, "nhl", "baseline", 2) and not big_hot_ok(st, now, "ncaaf", "hot window", 3)
+            and big_hot_ok(st, datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc), "ncaaf", "hot window", 3)
+            and not big_hot_ok(st, datetime(2026, 12, 23, 22, 0, tzinfo=timezone.utc), "ncaaf", "hot window", 3) and not big_hot_ok(dict(st, big={"2026-12-18": 54}), now, "nba", "hot window", 3))
 
 
 def selftest():
@@ -6003,7 +6019,7 @@ def selftest():
     def check(name, ok):
         if not ok:
             bad.append(name)
-    check("big sports' hot-window pot (NHL/NBA/NFL/CFB only, 55/day)", _big_hot_test())
+    check("big sports' hot-window pot (NHL/NBA/NFL + CFB playoff games only, 55/day)", _big_hot_test())
     check("devig -110/-110 = 50%", abs(devig(prob(-110), prob(-110)) - 0.5) < 1e-6)
     check("devig sums to 1", abs(devig(prob(-150), prob(130)) + devig(prob(130), prob(-150)) - 1) < 1e-6)
     check("power devig shades the longshot", devig(prob(950), prob(-1450)) < prob(950) / (prob(950) + prob(-1450)))
