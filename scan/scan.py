@@ -1409,14 +1409,14 @@ CLOSE_RESERVE = 150   # owner (Dec 7): credits a day past the normal share, only
                       # move and exchange-price confirmations (Sun + Mon the share ran out ~6 PM and the evening went dark)
 
 
-BIG_HOT_SPORTS = {"nhl", "nba", "nfl"}   # owner (Dec 19): hockey alerts came 6-11 min before puck drop -- the day's share
-BIG_HOT_DAILY = 40                       # ran out by 5:45 PM (college games) and every hot-window pull was blocked until the
+BIG_HOT_SPORTS = {"nhl", "nba", "nfl", "ncaaf"}   # owner (Dec 19; CFB added: playoff, few games): hockey alerts came 6-11 min before puck drop -- the day's share
+BIG_HOT_DAILY = 55                       # ran out by 5:45 PM (college games) and every hot-window pull was blocked until the
                                          # closing line. Their hot-window pulls get their own pot once the day's share is gone
                                          # (~10-20 pulls; college sports unchanged -- owner: their timing is OK)
 
 
 def big_hot_ok(st, now, sport, reason, cost):
-    """A blocked hot-window pull for NHL / NBA / NFL may use the big sports' own daily pot (monthly cap still applies)."""
+    """A blocked hot-window pull for NHL / NBA / NFL / CFB may use the big sports' own daily pot (monthly cap still applies)."""
     if sport not in BIG_HOT_SPORTS or "hot window" not in (reason or "") or st["used"] + cost > CREDIT_CAP:
         return False
     today = now.astimezone(ET).strftime("%Y-%m-%d")
@@ -5993,7 +5993,7 @@ def _big_hot_test():
     now = datetime(2026, 12, 18, 23, 0, tzinfo=timezone.utc)
     st = {"used": 16700, "days": {"2026-12-18": 400}, "big": {"2026-12-18": 30}}
     return (big_hot_ok(st, now, "nhl", "hot window (3 game(s) within 1.5h)", 2) and not big_hot_ok(st, now, "ncaab", "hot window", 2)
-            and not big_hot_ok(st, now, "nhl", "baseline", 2) and not big_hot_ok(dict(st, big={"2026-12-18": 39}), now, "nba", "hot window", 3))
+            and not big_hot_ok(st, now, "nhl", "baseline", 2) and big_hot_ok(st, now, "ncaaf", "hot window", 3) and not big_hot_ok(dict(st, big={"2026-12-18": 54}), now, "nba", "hot window", 3))
 
 
 def selftest():
@@ -6003,7 +6003,7 @@ def selftest():
     def check(name, ok):
         if not ok:
             bad.append(name)
-    check("big sports' hot-window pot (NHL/NBA/NFL only, 40/day)", _big_hot_test())
+    check("big sports' hot-window pot (NHL/NBA/NFL/CFB only, 55/day)", _big_hot_test())
     check("devig -110/-110 = 50%", abs(devig(prob(-110), prob(-110)) - 0.5) < 1e-6)
     check("devig sums to 1", abs(devig(prob(-150), prob(130)) + devig(prob(130), prob(-150)) - 1) < 1e-6)
     check("power devig shades the longshot", devig(prob(950), prob(-1450)) < prob(950) / (prob(950) + prob(-1450)))
