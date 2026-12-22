@@ -92,6 +92,14 @@ jobs:
           if [ -z "$MODE" ]; then
             case "${{ github.event.schedule }}" in "5 12 * * *"|"35 13 * * *"|"35 14 * * *") MODE=grade ;; *) MODE=watch ;; esac
           fi
+          # owner (Dec 22): the scanner runs only on days the owner picks -- scan/scanner_days.txt = comma-separated ET dates
+          # ("all" = every day). Other days: no watch loop, no odds pulls, no futures board; grading (free) still runs.
+          DAYS=$(tr -d ' \n' < scan/scanner_days.txt 2>/dev/null); [ "$DAYS" = all ] && DAYS=""; TODAY=$(TZ=America/New_York date +%F)
+          if [ "$MODE" = watch ] && [ -n "$DAYS" ] && [[ ",$DAYS," != *",$TODAY,"* ]]; then
+            echo "scanner off today ($TODAY is not an owner-picked day) -- grading only"
+            python3 scan/scan.py grade || true
+            echo "SCAN_OFF=1" >> "$GITHUB_ENV"; exit 0
+          fi
           if [ "$MODE" = watch ]; then
             MIN="${{ inputs.minutes }}"
             if [ -z "$MIN" ]; then
@@ -158,7 +166,7 @@ jobs:
           git push -q -f "https://x-access-token:${ARCHIVE_TOKEN}@github.com/Zach5232/NHL-Model.git" HEAD:scanner-state
           echo "memory saved"
       - name: Start the next watch loop
-        if: ${{ success() && (inputs.mode == 'watch' || (github.event_name == 'schedule' && github.event.schedule != '5 12 * * *' && github.event.schedule != '35 13 * * *' && github.event.schedule != '35 14 * * *')) && (inputs.minutes == '' || inputs.minutes == null) }}
+        if: ${{ success() && env.SCAN_OFF != '1' && (inputs.mode == 'watch' || (github.event_name == 'schedule' && github.event.schedule != '5 12 * * *' && github.event.schedule != '35 13 * * *' && github.event.schedule != '35 14 * * *')) && (inputs.minutes == '' || inputs.minutes == null) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run scan.yml --repo "${{ github.repository }}" --ref master -f mode=watch

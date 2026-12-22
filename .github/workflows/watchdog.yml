@@ -35,6 +35,8 @@ jobs:
           SCAN_PAPER: 'false'  # owner (Dec 5): live launch -- alerts post again (set to 'true' to go back to silent paper mode)
         run: |
           set +e
+          DAYS=$(tr -d ' \n' < scan/scanner_days.txt 2>/dev/null); [ "$DAYS" = all ] && DAYS=""; TODAY=$(TZ=America/New_York date +%F)   # owner (Dec 22): scanner runs only on owner-picked days
+          if [ -n "$DAYS" ] && [[ ",$DAYS," != *",$TODAY,"* ]]; then echo "scanner off today -- no check"; echo "code=0" >> "$GITHUB_OUTPUT"; echo "off=1" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 scan/scan.py watchdog
           echo "code=$?" >> "$GITHUB_OUTPUT"
       - name: Restart the scanner
@@ -49,7 +51,7 @@ jobs:
           sleep 20
           gh workflow run scan.yml --repo "${{ github.repository }}" --ref master -f mode=watch
       - name: Next check in 15 minutes (GitHub's schedule is unreliable, so the watchdog chains itself)
-        if: ${{ always() }}
+        if: ${{ always() && steps.hb.outputs.off != '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
