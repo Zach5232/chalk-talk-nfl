@@ -1418,7 +1418,10 @@ BIG_HOT_DAILY = 55                       # ran out by 5:45 PM (college games) an
 CFP_KICKOFFS = [datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc), datetime(2026, 12, 19, 20, 30, tzinfo=timezone.utc),
                 datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc), datetime(2026, 12, 31, 0, 30, tzinfo=timezone.utc),
                 datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc), datetime(2027, 1, 1, 21, 0, tzinfo=timezone.utc),
-                datetime(2027, 1, 2, 1, 0, tzinfo=timezone.utc)]   # owner (Dec 19): CFB uses the pot for playoff games only
+                datetime(2027, 1, 2, 1, 0, tzinfo=timezone.utc),   # owner (Dec 19): CFB uses the pot for playoff games only
+                datetime(2026, 12, 26, 17, 0, tzinfo=timezone.utc), datetime(2026, 12, 26, 19, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 26, 20, 30, tzinfo=timezone.utc), datetime(2026, 12, 26, 22, 30, tzinfo=timezone.utc),
+                datetime(2026, 12, 27, 0, 30, tzinfo=timezone.utc)]   # owner (Dec 26): today's 5 bowls use the pot too
                 # (first round Dec 19, quarterfinals Dec 30 / Jan 1 -- ESPN schedule); add semis / final when set
 
 
