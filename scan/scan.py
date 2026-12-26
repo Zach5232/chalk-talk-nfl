@@ -1410,6 +1410,7 @@ CLOSE_RESERVE = 150   # owner (Dec 7): credits a day past the normal share, only
 
 
 BIG_HOT_SPORTS = {"nhl", "nba", "nfl", "ncaaf"}   # owner (Dec 19; CFB added: playoff, few games): hockey alerts came 6-11 min before puck drop -- the day's share
+BIG_HOT_BIGGER = {"2026-12-26": 90, "2026-12-27": 90}   # owner (Dec 26): bigger pot on the weekend (skipping Mon-Wed)
 BIG_HOT_DAILY = 55                       # ran out by 5:45 PM (college games) and every hot-window pull was blocked until the
                                          # closing line. Their hot-window pulls get their own pot once the day's share is gone
                                          # (~10-20 pulls; college sports unchanged -- owner: their timing is OK)
@@ -1437,7 +1438,7 @@ def big_hot_ok(st, now, sport, reason, cost):
     if sport == "ncaaf" and not cfp_window(now):
         return False
     today = now.astimezone(ET).strftime("%Y-%m-%d")
-    return (st.get("big") or {}).get(today, 0) + cost <= BIG_HOT_DAILY
+    return (st.get("big") or {}).get(today, 0) + cost <= BIG_HOT_BIGGER.get(today, BIG_HOT_DAILY)
 
 
 def can_spend(st, now, cost=3, urgent=False, reserve=False):
@@ -2013,7 +2014,7 @@ def pull(sport, now, st, reason, markets=None):
         today = now.astimezone(ET).strftime("%Y-%m-%d")
         st["big"] = {today: (st.get("big") or {}).get(today, 0) + cost}
         fs_set("scan_state/credits", st)
-        log(f"[{sport}] hot-window pull paid from the big-sports pot ({st['big'][today]}/{BIG_HOT_DAILY} today)")
+        log(f"[{sport}] hot-window pull paid from the big-sports pot ({st['big'][today]}/{BIG_HOT_BIGGER.get(today, BIG_HOT_DAILY)} today)")
     link_probe(sport, events)
     record_links(events)
     games, plays, for_tally = {}, [], []
